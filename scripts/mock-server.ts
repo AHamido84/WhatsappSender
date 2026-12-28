@@ -1,0 +1,188 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage } from "node:http";
+
+/** بديل محلي لميتا وGoogle Sheets وmonday، للتجربة والاختبارات من غير حسابات حقيقية */
+export const DEMO = { wabaId: "100200300400500", phoneNumberId: "600700800900100", token: "demo-token", appSecret: "demo-secret" };
+
+export const DEMO_TEMPLATES = [
+  {
+    id: "9001",
+    name: "winter_offer",
+    language: "ar",
+    category: "MARKETING",
+    status: "APPROVED",
+    quality_score: { score: "GREEN" },
+    components: [
+      { type: "HEADER", format: "TEXT", text: "عرض الشتا وصل" },
+      {
+        type: "BODY",
+        text: "أهلًا {{1}}، خصم {{2}} على كل المفروشات لحد يوم الخميس. التوصيل مجاني جوه {{3}}.",
+        example: { body_text: [["منى", "20%", "القاهرة"]] },
+      },
+      { type: "FOOTER", text: "للإيقاف ابعت كلمة إيقاف" },
+      { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: "عايز أطلب" }, { type: "URL", text: "شوف العروض", url: "https://example.com/{{1}}", example: ["winter"] }] },
+    ],
+  },
+  {
+    id: "9002",
+    name: "order_ready",
+    language: "ar",
+    category: "UTILITY",
+    status: "APPROVED",
+    components: [
+      { type: "BODY", text: "{{customer_name}}، طلبك جاهز للاستلام.", example: { body_text_named_params: [{ param_name: "customer_name", example: "منى" }] } },
+    ],
+  },
+  {
+    id: "9003",
+    name: "new_collection",
+    language: "ar",
+    category: "MARKETING",
+    status: "PENDING",
+    components: [{ type: "HEADER", format: "IMAGE" }, { type: "BODY", text: "التشكيلة الجديدة نزلت. ابعت لنا المقاس اللي يناسبك." }],
+  },
+];
+
+export type Sent = { to?: string; recipient?: string; type: string; biz_opaque_callback_data: string; template?: { name: string; components: unknown[] }; text?: { body: string } };
+
+export type MockOptions = {
+  /** null يعني ما تبعتش إشعارات */
+  webhookDelay: number | null;
+  onSend?: (message: Sent) => { status: number; body: object } | "drop" | undefined;
+};
+
+const read = async (request: IncomingMessage) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+};
+
+export async function startMock(port: number, options: MockOptions) {
+  const state = {
+    sent: [] as Sent[],
+    callback: null as string | null,
+    templates: structuredClone(DEMO_TEMPLATES) as Record<string, unknown>[],
+    sheet: [
+      ["الاسم", "رقم الموبايل", "الحالة", "المدينة", "موافق"],
+      ["منى عادل", "01001234561", "عميل جملة", "القاهرة", "نعم"],
+      ["كريم سمير", "01112345672", "مهتم", "طنطا", "نعم"],
+      ["سارة فؤاد", 1223456783, "عميل جملة", "الجيزة", "لا"],
+    ] as (string | number)[][],
+    board: {
+      columns: [
+        { id: "name", title: "Name", type: "name" },
+        { id: "phone_1", title: "Phone", type: "phone" },
+        { id: "status_1", title: "Status", type: "status" },
+        { id: "text_city", title: "City", type: "text" },
+      ],
+      items: [
+        { name: "يوسف حسن", column_values: [{ id: "phone_1", text: "+20 100 999 1111", phone: "201009991111" }, { id: "status_1", text: "Lead" }, { id: "text_city", text: "أسوان" }] },
+        { name: "هدى علي", column_values: [{ id: "phone_1", text: "+966501234567", phone: "966501234567" }, { id: "status_1", text: "Customer" }, { id: "text_city", text: "جدة" }] },
+      ],
+    },
+  };
+
+  const deliver = async (field: string, value: object) => {
+    if (!state.callback) return;
+    const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: DEMO.wabaId, changes: [{ field, value }] }] });
+    await fetch(state.callback, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-hub-signature-256": `sha256=${createHmac("sha256", DEMO.appSecret).update(body).digest("hex")}` },
+      body,
+    }).catch((error) => console.error("webhook delivery failed", error.message));
+  };
+  const metadata = { phone_number_id: DEMO.phoneNumberId, display_phone_number: "+20 100 000 0000" };
+  const status = (id: string, message: Sent, name: string, code?: number) =>
+    deliver("messages", {
+      metadata,
+      statuses: [{ id, status: name, recipient_id: message.to, biz_opaque_callback_data: message.biz_opaque_callback_data, ...(code ? { errors: [{ code }] } : {}) }],
+    });
+  const inbound = (from: string, text: string) =>
+    deliver("messages", {
+      metadata,
+      contacts: [{ wa_id: from, user_id: `EG.${from}`, profile: { name: "" } }],
+      messages: [{ id: `wamid.in.${randomUUID()}`, from, from_user_id: `EG.${from}`, type: "text", timestamp: String(Math.floor(Date.now() / 1000)), text: { body: text } }],
+    });
+
+  /** نتيجة كل عميل بتتحدد من آخر رقم في موبايله */
+  const simulate = (id: string, message: Sent, delay: number) => {
+    const last = Number(message.to?.at(-1) ?? 1);
+    const steps: (() => Promise<void>)[] = [() => status(id, message, "sent")];
+    if (last === 9) steps.push(() => status(id, message, "failed", 131049));
+    else {
+      steps.push(() => status(id, message, "delivered"));
+      if (last > 2) steps.push(() => status(id, message, "read"));
+      if (last > 5 && message.type === "template")
+        steps.push(() => inbound(message.to!, ["عايز أطلب", "بكام السعر؟", "التوصيل بياخد قد إيه؟"][last % 3]!));
+    }
+    steps.forEach((step, index) => setTimeout(step, delay * (index + 1) + Math.random() * delay));
+  };
+
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url!, "http://mock");
+    const path = decodeURIComponent(url.pathname);
+    const body = await read(request);
+    const reply = (code: number, data: object) => {
+      response.writeHead(code, { "content-type": "application/json" });
+      response.end(JSON.stringify(data));
+    };
+
+    // Google
+    if (path === "/token") return reply(200, { access_token: "google-demo" });
+    if (path.startsWith("/v4/spreadsheets/")) {
+      if (path.endsWith(":append")) {
+        state.sheet.push(...(JSON.parse(body) as { values: string[][] }).values);
+        return reply(200, {});
+      }
+      if (path.includes("/values/")) return reply(200, { values: state.sheet });
+      return reply(200, { properties: { title: "عملاء المعرض" }, sheets: [{ properties: { title: "العملاء" } }] });
+    }
+
+    // monday
+    if (path === "/monday") {
+      const { query, variables } = JSON.parse(body) as { query: string; variables: Record<string, string> };
+      if (query.includes("create_item")) {
+        const values = JSON.parse(variables.values!) as Record<string, { phone: string }>;
+        state.board.items.push({ name: variables.name!, column_values: [{ id: "phone_1", text: values.phone_1!.phone, phone: values.phone_1!.phone }, { id: "status_1", text: "" }, { id: "text_city", text: "" }] });
+        return reply(200, { data: { create_item: { id: "1" } } });
+      }
+      if (query.includes("next_items_page")) return reply(200, { data: { next_items_page: { cursor: null, items: state.board.items.slice(1) } } });
+      if (query.includes("items_page")) return reply(200, { data: { boards: [{ items_page: { cursor: "next", items: state.board.items.slice(0, 1) } }] } });
+      return reply(200, { data: { boards: [{ name: "Sales leads", columns: state.board.columns }] } });
+    }
+
+    // ميتا
+    if (request.headers.authorization !== `Bearer ${DEMO.token}`) return reply(401, { error: { message: "Invalid OAuth access token", code: 190 } });
+    if (path.endsWith("/phone_numbers"))
+      return reply(200, { data: [{ id: DEMO.phoneNumberId, display_phone_number: "+20 100 000 0000", verified_name: "معرض الندى", quality_rating: "GREEN", whatsapp_business_manager_messaging_limit: "TIER_2K" }] });
+    if (path.endsWith("/message_templates")) {
+      // صفحتين علشان نختبر سحب كل الصفحات
+      const second = url.searchParams.get("after") === "p2";
+      return reply(200, { data: second ? state.templates.slice(2) : state.templates.slice(0, 2), paging: second ? {} : { next: "yes", cursors: { after: "p2" } } });
+    }
+    if (path.endsWith("/subscribed_apps")) {
+      const { override_callback_uri: callback, verify_token: token } = body ? JSON.parse(body) : {};
+      if (callback) {
+        const check = await fetch(`${callback}?${new URLSearchParams({ "hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "42" })}`).catch(() => null);
+        if ((await check?.text()) !== "42") return reply(400, { error: { message: "Callback verification failed", code: 2200 } });
+        state.callback = callback;
+      }
+      return reply(200, { success: true });
+    }
+    if (path.endsWith("/messages")) {
+      const message = JSON.parse(body) as Sent;
+      state.sent.push(message);
+      const forced = options.onSend?.(message);
+      if (forced === "drop") return request.socket.destroy();
+      if (forced) return reply(forced.status, forced.body);
+      if (message.to?.endsWith("0")) return reply(400, { error: { message: "Message undeliverable", code: 131026 } });
+      const id = `wamid.${randomUUID()}`;
+      if (options.webhookDelay !== null) simulate(id, message, options.webhookDelay);
+      return reply(200, { messages: [{ id }] });
+    }
+    return reply(404, { error: { message: "Unknown path", code: 100 } });
+  });
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const { port: bound } = server.address() as { port: number };
+  return { state, inbound, deliver, status, url: `http://127.0.0.1:${bound}`, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
+}
