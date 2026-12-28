@@ -214,7 +214,7 @@ export async function importContactsAction(_: FormState, form: FormData): Promis
   const { workspace } = await requireManager();
   const file = form.get("file");
   if (!(file instanceof File) || file.size === 0) return { error: "اختار ملف CSV" };
-  if (file.size > 5_000_000) return { error: "أقصى حجم للملف 5 ميجا" };
+  if (file.size > 4_000_000) return { error: "أقصى حجم للملف 4 ميجا" };
   const source = String(form.get("consentSource") ?? "").trim().slice(0, 200);
   const agreed = form.get("consent") === "on";
   if (agreed && !source) return { error: "اكتب العملاء وافقوا فين، زي «فورم الموقع»" };

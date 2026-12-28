@@ -2,10 +2,11 @@ import { and, eq, notInArray } from "drizzle-orm";
 import { db } from "@/db";
 import { channels, templates } from "@/db/schema";
 import { decrypt, encrypt, randomToken } from "@/lib/crypto";
+import { appUrl } from "@/lib/env";
 import { findPhone, listTemplates, MetaError, parseLimit, subscribeWebhook } from "./meta";
 
 export const webhookUrl = (channelId: string) =>
-  `${(process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, "")}/api/webhooks/${channelId}`;
+  `${appUrl()}/api/webhooks/${channelId}`;
 
 type Channel = typeof channels.$inferSelect;
 

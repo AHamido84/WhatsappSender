@@ -51,3 +51,6 @@ export async function verifyPassword(password: string, stored: string) {
   const actual = await derive(password, Buffer.from(salt, "base64"));
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
+
+/** كلمة السر بين قاعدة البيانات ورابط /api/jobs، مشتقة علشان ما نحتاجش إعداد زيادة */
+export const jobsToken = () => createHmac("sha256", encryptionKey()).update("jobs").digest("hex");

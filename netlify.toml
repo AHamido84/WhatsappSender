@@ -1,0 +1,10 @@
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# قاعدة البيانات بتتحدث مع النسخة الأساسية بس، مش مع نسخ المعاينة
+[context.production]
+  command = "npm run db:migrate && npm run db:schedule && npm run build"

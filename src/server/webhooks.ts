@@ -84,16 +84,29 @@ type Inbound = z.infer<typeof inboundSchema>;
 type Status = z.infer<typeof statusSchema>;
 type Reply = { workspaceId: string; conversationId: string; body: string };
 
+const waiting = (now: Date) => and(isNull(webhookEvents.processedAt), lte(webhookEvents.nextAttemptAt, now));
+
+export async function pendingWebhooks() {
+  const rows = await db.select({ id: webhookEvents.id }).from(webhookEvents).where(waiting(new Date())).limit(1);
+  return rows.length > 0;
+}
+
 export async function processWebhooks(now = new Date()) {
   const events = await db
     .select()
     .from(webhookEvents)
-    .where(and(isNull(webhookEvents.processedAt), lte(webhookEvents.nextAttemptAt, now)))
+    .where(waiting(now))
     .orderBy(asc(webhookEvents.receivedAt))
-    .limit(100);
+    .limit(50);
   for (const event of events) {
     try {
       const replies = await db.transaction(async (tx) => {
+        const [ours] = await tx
+          .select({ id: webhookEvents.id })
+          .from(webhookEvents)
+          .where(and(eq(webhookEvents.id, event.id), isNull(webhookEvents.processedAt)))
+          .for("update", { skipLocked: true });
+        if (!ours) return [];
         const result = await handleEvent(tx, event.channelId, event.payload);
         await tx.update(webhookEvents).set({ processedAt: new Date(), error: null }).where(eq(webhookEvents.id, event.id));
         return result;

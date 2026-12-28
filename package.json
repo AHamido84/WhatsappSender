@@ -13,6 +13,7 @@
     "worker": "tsx src/worker/index.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
+    "db:schedule": "tsx scripts/schedule.ts",
     "demo:meta": "tsx scripts/mock-meta.ts",
     "demo:seed": "tsx scripts/seed-demo.ts",
     "typecheck": "next typegen && tsc --noEmit",

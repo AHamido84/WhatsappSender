@@ -363,3 +363,10 @@ export const syncLinks = pgTable(
   },
   (t) => [primaryKey({ columns: [t.syncId, t.contactId] })],
 );
+
+/** مين شغال على إيه دلوقتي، علشان نفس الشغل ما يتعملش مرتين في نفس الوقت */
+export const leases = pgTable("leases", {
+  name: text("name").primaryKey(),
+  holder: uuid("holder").notNull(),
+  until: at("until").notNull(),
+});
