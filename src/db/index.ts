@@ -10,7 +10,8 @@ const store = globalThis as unknown as { __pool?: Pool };
 function tls(url: string) {
   const ca = process.env.DATABASE_CA;
   if (ca) return { ssl: { ca } };
-  return /\.supabase\.(com|co)$/.test(new URL(url).hostname) ? { ssl: { rejectUnauthorized: false } } : {};
+  // من غير new URL: لو الرابط غلط رسالة الخطأ بتاعته بتطبع كلمة السر
+  return /@[^/@]+\.supabase\.(com|co)(:\d+)?(\/|\?|$)/.test(url) ? { ssl: { rejectUnauthorized: false } } : {};
 }
 
 export function pool() {
