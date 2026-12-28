@@ -128,14 +128,13 @@ async function handleEvent(tx: Tx, channelId: string, raw: unknown): Promise<Rep
     if (entry.id !== owner.wabaId) continue;
     for (const { field, value } of entry.changes) {
       if (value.metadata) {
-        // نفس الحساب ممكن يكون عليه أكتر من رقم، والإشعارات كلها بتيجي على رابط واحد
+        // نفس الحساب ممكن يكون عليه أرقام لأكتر من شركة، والإشعارات كلها بتيجي على رابط واحد
         const [channel] = await tx
           .select()
           .from(channels)
           .where(
             and(
               eq(channels.phoneNumberId, value.metadata.phone_number_id),
-              eq(channels.workspaceId, owner.workspaceId),
               eq(channels.wabaId, owner.wabaId),
             ),
           );
@@ -162,14 +161,13 @@ async function handleEvent(tx: Tx, channelId: string, raw: unknown): Promise<Rep
 }
 
 async function handleAccountUpdate(tx: Tx, owner: Channel, field: string, value: Record<string, unknown>) {
-  const account = and(eq(channels.workspaceId, owner.workspaceId), eq(channels.wabaId, owner.wabaId));
+  const account = eq(channels.wabaId, owner.wabaId);
   if (field === "message_template_status_update" && value.event)
     await tx
       .update(templates)
       .set({ status: String(value.event) })
       .where(
         and(
-          eq(templates.workspaceId, owner.workspaceId),
           eq(templates.wabaId, owner.wabaId),
           eq(templates.metaId, String(value.message_template_id)),
         ),

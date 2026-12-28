@@ -23,7 +23,7 @@ const workspaceId = () =>
     .notNull()
     .references(() => workspaces.id, { onDelete: "cascade" });
 
-export const roleEnum = pgEnum("role", ["owner", "admin", "agent"]);
+export const memberRole = pgEnum("member_role", ["admin", "agent"]);
 export const consentEnum = pgEnum("consent", ["unknown", "subscribed", "opted_out"]);
 export const campaignStatus = pgEnum("campaign_status", ["scheduled", "running", "paused", "done", "canceled"]);
 export const recipientStatus = pgEnum("recipient_status", [
@@ -40,6 +40,7 @@ export const messageKind = pgEnum("message_kind", ["in", "out", "note"]);
 export const syncKind = pgEnum("sync_kind", ["google_sheet", "monday"]);
 export const ruleTrigger = pgEnum("rule_trigger", ["keyword", "first_message"]);
 
+/** شركة من الشركات اللي بنديرها. كل بياناتها وربطها وإعداداتها مستقلة */
 export const workspaces = pgTable("workspaces", {
   id: id(),
   name: text("name").notNull(),
@@ -57,15 +58,28 @@ export const users = pgTable(
   "users",
   {
     id: id(),
-    workspaceId: workspaceId(),
     name: text("name").notNull(),
     email: text("email").notNull(),
-    role: roleEnum("role").notNull(),
+    /** بيدير كل الشركات والفريق، من غير ما يتضاف لكل شركة */
+    owner: boolean("owner").notNull().default(false),
     passwordHash: text("password_hash").notNull(),
     active: boolean("active").notNull().default(true),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("users_email").on(t.email)],
+);
+
+/** مين يدخل على أنهي شركة وبأي صلاحية */
+export const memberships = pgTable(
+  "memberships",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    workspaceId: workspaceId(),
+    role: memberRole("role").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.workspaceId] }), index("memberships_workspace").on(t.workspaceId)],
 );
 
 export const sessions = pgTable("sessions", {
@@ -238,7 +252,7 @@ export const messages = pgTable(
     sentBy: uuid("sent_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("messages_wamid").on(t.wamid), index("messages_thread").on(t.conversationId, t.createdAt)],
+  (t) => [uniqueIndex("messages_wamid").on(t.wamid), index("messages_thread").on(t.conversationId, t.createdAt), index("messages_workspace").on(t.workspaceId, t.createdAt)],
 );
 
 export const recipients = pgTable(

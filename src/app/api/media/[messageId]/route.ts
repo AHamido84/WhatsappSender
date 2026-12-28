@@ -1,16 +1,16 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { channels, conversations, messages } from "@/db/schema";
 import { decrypt } from "@/lib/crypto";
-import { currentSession } from "@/server/auth";
+import { companiesOf, currentUser } from "@/server/auth";
 import { downloadMedia, MetaError } from "@/server/meta";
 
 const INLINE = /^(image\/(jpeg|png|webp|gif)|video\/(mp4|3gpp)|audio\/(aac|mp4|mpeg|amr|ogg))$/;
 
 export async function GET(_: Request, { params }: { params: Promise<{ messageId: string }> }) {
-  const session = await currentSession();
-  if (!session) return new Response("Unauthorized", { status: 401 });
+  const user = await currentUser();
+  if (!user) return new Response("Unauthorized", { status: 401 });
   const id = z.uuid().safeParse((await params).messageId);
   if (!id.success) return new Response("Not found", { status: 404 });
   const [row] = await db
@@ -18,8 +18,8 @@ export async function GET(_: Request, { params }: { params: Promise<{ messageId:
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
     .innerJoin(channels, eq(channels.id, conversations.channelId))
-    .where(and(eq(messages.id, id.data), eq(messages.workspaceId, session.workspace.id)));
-  if (!row?.message.mediaId) return new Response("Not found", { status: 404 });
+    .where(eq(messages.id, id.data));
+  if (!row?.message.mediaId || !(await companiesOf(user, row.message.workspaceId)).length) return new Response("Not found", { status: 404 });
   const mime = (row.message.mediaMime ?? "").split(";")[0]!.trim();
   const inline = INLINE.test(mime);
   try {

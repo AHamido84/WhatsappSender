@@ -16,7 +16,7 @@ export async function connectChannel(
   const phone = await findPhone(input.accessToken, input.wabaId, input.phoneNumberId);
   if (!phone) throw new MetaError("الرقم ده مش موجود جوه حساب واتساب للأعمال اللي كتبته", 0, 404);
   const [existing] = await db.select().from(channels).where(eq(channels.phoneNumberId, input.phoneNumberId));
-  if (existing && existing.workspaceId !== workspaceId) throw new MetaError("الرقم ده مربوط بحساب تاني", 0, 409);
+  if (existing && existing.workspaceId !== workspaceId) throw new MetaError("الرقم ده مربوط بشركة تانية", 0, 409);
 
   const values = {
     wabaId: input.wabaId,

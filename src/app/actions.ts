@@ -1,6 +1,6 @@
 "use server";
 
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -12,6 +12,7 @@ import {
   contacts,
   contactTags,
   conversations,
+  memberships,
   messages,
   quickReplies,
   recipients,
@@ -25,7 +26,7 @@ import { decrypt, encrypt, hashPassword, safeEqual } from "@/lib/crypto";
 import { normalizePhone } from "@/lib/phone";
 import { inspectTemplate, variableProblems } from "@/lib/template";
 import { zonedTime } from "@/lib/time";
-import { checkLogin, endSession, requireManager, requireSession, startSession } from "@/server/auth";
+import { checkLogin, endSession, requireManager, requireOwner, requireSession, requireUser, startSession, teamOf } from "@/server/auth";
 import { countAudience } from "@/server/audience";
 import { requeueBlocked } from "@/server/campaigns";
 import { connectChannel, connectWebhook, syncTemplates } from "@/server/channels";
@@ -36,6 +37,9 @@ import { openSource } from "@/server/syncs";
 import { BLOCKING_CODES, MetaError } from "@/server/meta";
 
 export type FormState = { error?: string; ok?: string } | null;
+
+/** كل الصفحات بتتقرا من قاعدة البيانات، فبنجدد المفتوح منها */
+const refresh = () => revalidatePath("/", "layout");
 
 const uuid = z.uuid();
 const text = (max: number) => z.string().trim().max(max);
@@ -59,20 +63,20 @@ export async function setupAction(_: FormState, form: FormData): Promise<FormSta
   if (!key) return { error: "حدد SETUP_KEY في إعدادات السيرفر الأول" };
   if (!safeEqual(parsed.data.setupKey, key)) return { error: "مفتاح الإعداد غلط" };
   const passwordHash = await hashPassword(parsed.data.password);
-  const userId = await db.transaction(async (tx) => {
+  const created = await db.transaction(async (tx) => {
     await tx.execute(sql`lock table users in exclusive mode`);
     const [existing] = await tx.select({ count: count() }).from(users);
     if (existing!.count > 0) return null;
     const [workspace] = await tx.insert(workspaces).values({ name: parsed.data.company }).returning();
     const [user] = await tx
       .insert(users)
-      .values({ workspaceId: workspace!.id, name: parsed.data.name, email: parsed.data.email, role: "owner", passwordHash })
+      .values({ name: parsed.data.name, email: parsed.data.email, owner: true, passwordHash })
       .returning();
-    return user!.id;
+    return { userId: user!.id, workspaceId: workspace!.id };
   });
-  if (!userId) return { error: "البرنامج متجهز قبل كده. سجل دخول" };
-  await startSession(userId);
-  redirect("/settings");
+  if (!created) return { error: "البرنامج متجهز قبل كده. سجل دخول" };
+  await startSession(created.userId);
+  redirect(`/c/${created.workspaceId}/settings`);
 }
 
 export async function loginAction(_: FormState, form: FormData): Promise<FormState> {
@@ -110,7 +114,7 @@ export async function connectChannelAction(_: FormState, form: FormData): Promis
     if (error instanceof MetaError) return { error: `ميتا رفضت الربط: ${error.message}` };
     throw error;
   }
-  revalidatePath("/", "layout");
+  refresh();
   return { ok: "تم ربط الرقم وسحب القوالب" };
 }
 
@@ -127,7 +131,7 @@ export async function retryWebhookAction(_: FormState, form: FormData): Promise<
   const channel = await ownChannel(workspace.id, form.get("id"));
   if (!channel) return { error: "الرقم مش موجود" };
   const ok = await connectWebhook(channel);
-  revalidatePath("/settings");
+  refresh();
   return ok ? { ok: "استقبال الرسايل شغال" } : { error: "ميتا ما قدرتش توصل للرابط" };
 }
 
@@ -142,7 +146,7 @@ export async function syncTemplatesAction(): Promise<FormState> {
     if (error instanceof MetaError) return { error: `تعذر سحب القوالب: ${error.message}` };
     throw error;
   }
-  revalidatePath("/templates");
+  refresh();
   return { ok: `تم سحب ${total} قالب` };
 }
 
@@ -156,7 +160,7 @@ const contactSchema = z.object({
 });
 
 export async function saveContactAction(_: FormState, form: FormData): Promise<FormState> {
-  const { workspace, user } = await requireSession();
+  const { workspace, user, base } = await requireSession();
   const parsed = contactSchema.extend({ id: uuid.or(z.literal("")), phone: text(40) }).safeParse(fields(form));
   if (!parsed.success) return { error: firstIssue(parsed.error) };
   const { id, tags: tagText, phone: rawPhone, consent, ...rest } = parsed.data;
@@ -195,15 +199,15 @@ export async function saveContactAction(_: FormState, form: FormData): Promise<F
     if (isUnique(error)) return { error: "الرقم ده متسجل قبل كده" };
     throw error;
   }
-  revalidatePath("/contacts");
-  redirect("/contacts");
+  refresh();
+  redirect(`${base}/contacts`);
 }
 
 export async function deleteContactAction(form: FormData) {
-  const { workspace } = await requireManager();
+  const { workspace, base } = await requireManager();
   await db.delete(contacts).where(and(eq(contacts.id, uuid.parse(form.get("id"))), eq(contacts.workspaceId, workspace.id)));
-  revalidatePath("/contacts");
-  redirect("/contacts");
+  refresh();
+  redirect(`${base}/contacts`);
 }
 
 export async function importContactsAction(_: FormState, form: FormData): Promise<FormState> {
@@ -225,7 +229,7 @@ export async function importContactsAction(_: FormState, form: FormData): Promis
     consentSource: agreed ? source : null,
     extraTags: splitList(String(form.get("tags") ?? "")),
   });
-  revalidatePath("/contacts");
+  refresh();
   const notes = [`تم حفظ ${parsed.contacts.length} جهة اتصال`];
   if (parsed.duplicates) notes.push(`${parsed.duplicates} رقم مكرر في الملف اتدمج`);
   if (parsed.invalid.length)
@@ -278,7 +282,7 @@ export async function previewAudienceAction(audience: unknown, category: string)
 }
 
 export async function createCampaignAction(input: unknown): Promise<FormState> {
-  const { workspace, user } = await requireManager();
+  const { workspace, user, base } = await requireManager();
   const parsed = campaignSchema.safeParse(input);
   if (!parsed.success) return { error: firstIssue(parsed.error) };
   const { startAt, ...data } = parsed.data;
@@ -303,7 +307,7 @@ export async function createCampaignAction(input: unknown): Promise<FormState> {
     .insert(campaigns)
     .values({ ...data, workspaceId: workspace.id, status: "scheduled", startAt: start, createdBy: user.id })
     .returning({ id: campaigns.id });
-  redirect(`/campaigns/${campaign!.id}`);
+  redirect(`${base}/campaigns/${campaign!.id}`);
 }
 
 export async function campaignControlAction(form: FormData) {
@@ -339,7 +343,7 @@ export async function campaignControlAction(form: FormData) {
           .set({ status: "skipped", error: "الحملة اتلغت" })
           .where(and(eq(recipients.campaignId, id), eq(recipients.status, "queued")));
     });
-  revalidatePath("/campaigns", "layout");
+  refresh();
 }
 
 // ---- المحادثات ----
@@ -370,12 +374,12 @@ export async function replyAction(_: FormState, form: FormData): Promise<FormSta
     });
   } else {
     const error = await sendReply(workspace.id, conversation.id, parsed.data, user.id);
-    revalidatePath("/inbox");
+    refresh();
     if (error) return { error };
     if (!conversation.assignedTo)
       await db.update(conversations).set({ assignedTo: user.id }).where(eq(conversations.id, conversation.id));
   }
-  revalidatePath("/inbox");
+  refresh();
   return { ok: "" };
 }
 
@@ -388,17 +392,14 @@ export async function updateConversationAction(form: FormData) {
   if (form.has("assignedTo")) {
     const assignee = String(form.get("assignedTo"));
     if (assignee) {
-      const [member] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(eq(users.id, uuid.parse(assignee)), eq(users.workspaceId, workspace.id)));
+      const member = (await teamOf(workspace.id)).some((person) => person.id === assignee);
       if (!member) return;
     }
     change.assignedTo = assignee || null;
   }
   if (Object.keys(change).length)
     await db.update(conversations).set(change).where(eq(conversations.id, conversation.id));
-  revalidatePath("/inbox");
+  refresh();
 }
 
 export async function markReadAction(id: string) {
@@ -416,7 +417,7 @@ export async function addQuickReplyAction(_: FormState, form: FormData): Promise
   const parsed = z.object({ title: required("العنوان", 60), body: required("نص الرد", 4096) }).safeParse(fields(form));
   if (!parsed.success) return { error: firstIssue(parsed.error) };
   await db.insert(quickReplies).values({ ...parsed.data, workspaceId: workspace.id });
-  revalidatePath("/automation");
+  refresh();
   return { ok: "تم حفظ الرد الجاهز" };
 }
 
@@ -436,7 +437,7 @@ export async function addRuleAction(_: FormState, form: FormData): Promise<FormS
   if (trigger === "keyword" && !keywords.length) return { error: "اكتب كلمة مفتاحية واحدة على الأقل" };
   const tagIds = await ensureTags(workspace.id, [tag]);
   await db.insert(autoRules).values({ workspaceId: workspace.id, trigger, keywords, reply, tagId: tagIds.get(tag) ?? null });
-  revalidatePath("/automation");
+  refresh();
   return { ok: "تم تشغيل الرد التلقائي" };
 }
 
@@ -446,20 +447,20 @@ export async function toggleRuleAction(form: FormData) {
     .update(autoRules)
     .set({ active: sql`not ${autoRules.active}` })
     .where(and(eq(autoRules.id, uuid.parse(form.get("id"))), eq(autoRules.workspaceId, workspace.id)));
-  revalidatePath("/automation");
+  refresh();
 }
 
 export async function deleteReplyAction(form: FormData) {
   const { workspace } = await requireManager();
   const table = form.get("kind") === "rule" ? autoRules : quickReplies;
   await db.delete(table).where(and(eq(table.id, uuid.parse(form.get("id"))), eq(table.workspaceId, workspace.id)));
-  revalidatePath("/automation");
+  refresh();
 }
 
 // ---- مزامنة جهات الاتصال ----
 
 export async function addSyncAction(_: FormState, form: FormData): Promise<FormState> {
-  const { workspace } = await requireManager();
+  const { workspace, base } = await requireManager();
   const parsed = z
     .object({
       kind: z.enum(["google_sheet", "monday"]),
@@ -492,7 +493,7 @@ export async function addSyncAction(_: FormState, form: FormData): Promise<FormS
     if (error instanceof SourceError) return { error: error.message };
     throw error;
   }
-  redirect(`/automation/sync/${id}`);
+  redirect(`${base}/automation/sync/${id}`);
 }
 
 async function ownSync(workspaceId: string, id: FormDataEntryValue | null) {
@@ -501,7 +502,7 @@ async function ownSync(workspaceId: string, id: FormDataEntryValue | null) {
 }
 
 export async function saveSyncAction(_: FormState, form: FormData): Promise<FormState> {
-  const { workspace } = await requireManager();
+  const { workspace, base } = await requireManager();
   const sync = await ownSync(workspace.id, form.get("id"));
   if (!sync) return { error: "المزامنة مش موجودة" };
   const known = new Set(sync.columns.map((column) => column.id));
@@ -527,7 +528,7 @@ export async function saveSyncAction(_: FormState, form: FormData): Promise<Form
     .update(syncs)
     .set({ mapping, everyMinutes, active: true, nextRunAt: new Date(), lastError: null })
     .where(eq(syncs.id, sync.id));
-  redirect("/automation");
+  redirect(`${base}/automation`);
 }
 
 export async function refreshSyncColumnsAction(_: FormState, form: FormData): Promise<FormState> {
@@ -541,7 +542,7 @@ export async function refreshSyncColumnsAction(_: FormState, form: FormData): Pr
     if (error instanceof SourceError) return { error: error.message };
     throw error;
   }
-  revalidatePath(`/automation/sync/${sync.id}`);
+  refresh();
   return { ok: "تم تحديث الأعمدة" };
 }
 
@@ -554,12 +555,14 @@ export async function syncControlAction(form: FormData) {
   if (action === "delete") await db.delete(syncs).where(mine);
   else if (sync.mapping && action === "run") await db.update(syncs).set({ nextRunAt: new Date(), active: true }).where(mine);
   else if (sync.mapping) await db.update(syncs).set({ active: !sync.active }).where(mine);
-  revalidatePath("/automation");
+  refresh();
 }
 
 // ---- الإعدادات والفريق ----
 
 const hour = z.coerce.number().int().min(0).max(23);
+const timezone = z.string().refine((zone) => Intl.supportedValuesOf("timeZone").includes(zone), "اختار توقيت صحيح");
+const country = z.string().regex(/^[A-Z]{2}$/, "اختار الدولة");
 const price = z.union([z.literal(""), z.coerce.number().min(0).max(100)]).transform((value) => (value === "" ? null : String(value)));
 
 export async function saveWorkspaceAction(_: FormState, form: FormData): Promise<FormState> {
@@ -567,8 +570,8 @@ export async function saveWorkspaceAction(_: FormState, form: FormData): Promise
   const parsed = z
     .object({
       name: required("اسم الشركة"),
-      timezone: z.string().refine((zone) => Intl.supportedValuesOf("timeZone").includes(zone), "اختار توقيت صحيح"),
-      defaultCountry: z.string().regex(/^[A-Z]{2}$/),
+      timezone,
+      defaultCountry: country,
       sendFromHour: hour,
       sendToHour: hour,
       marketingPrice: price,
@@ -577,41 +580,130 @@ export async function saveWorkspaceAction(_: FormState, form: FormData): Promise
     .safeParse(fields(form));
   if (!parsed.success) return { error: firstIssue(parsed.error) };
   await db.update(workspaces).set(parsed.data).where(eq(workspaces.id, workspace.id));
-  revalidatePath("/", "layout");
+  refresh();
   return { ok: "تم حفظ الإعدادات" };
 }
 
-export async function addUserAction(_: FormState, form: FormData): Promise<FormState> {
-  const { workspace, user } = await requireManager();
-  const parsed = z.object({ name: required("الاسم"), email, password, role: z.enum(["admin", "agent"]) }).safeParse(fields(form));
+const newPerson = z.object({ name: required("الاسم"), email, password });
+
+/** عضو جديد في الشركة المفتوحة بس */
+export async function addMemberAction(_: FormState, form: FormData): Promise<FormState> {
+  const { workspace, role: mine } = await requireManager();
+  const parsed = newPerson.extend({ role: z.enum(["admin", "agent"]) }).safeParse(fields(form));
   if (!parsed.success) return { error: firstIssue(parsed.error) };
-  if (parsed.data.role === "admin" && user.role !== "owner") return { error: "المالك بس يقدر يضيف مدير" };
-  const { password: plain, ...data } = parsed.data;
-  try {
-    await db.insert(users).values({ ...data, workspaceId: workspace.id, passwordHash: await hashPassword(plain) });
-  } catch (error) {
-    if (isUnique(error)) return { error: "الإيميل ده متسجل قبل كده" };
-    throw error;
-  }
-  revalidatePath("/settings");
-  return { ok: `تم إضافة ${data.name}` };
+  const { role, ...person } = parsed.data;
+  if (role === "admin" && mine !== "owner") return { error: "المالك بس يقدر يضيف مدير" };
+  const added = await createPerson(person, false, [{ workspaceId: workspace.id, role }]);
+  if (!added)
+    return { error: mine === "owner" ? "الإيميل ده عنده حساب. حدد شركاته من صفحة الفريق" : "الإيميل ده عنده حساب. اطلب من المالك يضيفه للشركة" };
+  refresh();
+  return { ok: `تم إضافة ${person.name}` };
 }
 
-export async function toggleUserAction(form: FormData) {
-  const { workspace, user } = await requireManager();
-  const [target] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, uuid.parse(form.get("id"))), eq(users.workspaceId, workspace.id)));
-  if (!target || target.id === user.id || target.role === "owner") return;
-  if (target.role === "admin" && user.role !== "owner") return;
-  await db.update(users).set({ active: !target.active }).where(eq(users.id, target.id));
-  if (target.active) await db.delete(sessions).where(eq(sessions.userId, target.id));
-  revalidatePath("/settings");
+export async function removeMemberAction(form: FormData) {
+  const { workspace, user, role } = await requireManager();
+  const id = uuid.parse(form.get("id"));
+  if (id === user.id) return;
+  const [removed] = await db
+    .delete(memberships)
+    .where(
+      and(
+        eq(memberships.userId, id),
+        eq(memberships.workspaceId, workspace.id),
+        role === "owner" ? undefined : eq(memberships.role, "agent"),
+      ),
+    )
+    .returning();
+  if (removed) await releaseConversations(id, [workspace.id]);
+  refresh();
+}
+
+// ---- الشركات والفريق: المالك بس ----
+
+type Access = { workspaceId: string; role: "admin" | "agent" };
+
+async function createPerson(person: z.infer<typeof newPerson>, owner: boolean, access: Access[]) {
+  const { password: plain, ...data } = person;
+  const passwordHash = await hashPassword(plain);
+  try {
+    await db.transaction(async (tx) => {
+      const [user] = await tx.insert(users).values({ ...data, owner, passwordHash }).returning({ id: users.id });
+      if (access.length) await tx.insert(memberships).values(access.map((item) => ({ ...item, userId: user!.id })));
+    });
+    return true;
+  } catch (error) {
+    if (isUnique(error)) return false;
+    throw error;
+  }
+}
+
+/** محادثات اللي خرج من الشركة ترجع من غير مسؤول، علشان حد تاني يستلمها */
+const releaseConversations = (userId: string, workspaceIds: string[]) =>
+  db
+    .update(conversations)
+    .set({ assignedTo: null })
+    .where(and(eq(conversations.assignedTo, userId), inArray(conversations.workspaceId, workspaceIds)));
+
+/** صلاحية كل شركة جاية في خانة اسمها access:<id> */
+async function readAccess(form: FormData) {
+  const all = await db.select({ id: workspaces.id }).from(workspaces);
+  const access: Access[] = [];
+  for (const { id } of all) {
+    const role = z.enum(["admin", "agent"]).safeParse(form.get(`access:${id}`));
+    if (role.success) access.push({ workspaceId: id, role: role.data });
+  }
+  const owner = form.get("owner") === "on";
+  return { owner, access: owner ? [] : access, all: all.map(({ id }) => id) };
+}
+
+export async function createCompanyAction(_: FormState, form: FormData): Promise<FormState> {
+  await requireOwner();
+  const parsed = z.object({ name: required("اسم الشركة"), timezone, defaultCountry: country }).safeParse(fields(form));
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  const [workspace] = await db.insert(workspaces).values(parsed.data).returning({ id: workspaces.id });
+  refresh();
+  redirect(`/c/${workspace!.id}/settings`);
+}
+
+export async function addPersonAction(_: FormState, form: FormData): Promise<FormState> {
+  await requireOwner();
+  const parsed = newPerson.safeParse(fields(form));
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  const { owner, access } = await readAccess(form);
+  if (!owner && !access.length) return { error: "حدد شركة واحدة على الأقل" };
+  if (!(await createPerson(parsed.data, owner, access))) return { error: "الإيميل ده متسجل قبل كده" };
+  refresh();
+  return { ok: `تم إضافة ${parsed.data.name}` };
+}
+
+export async function saveAccessAction(_: FormState, form: FormData): Promise<FormState> {
+  const me = await requireOwner();
+  const id = uuid.parse(form.get("id"));
+  if (id === me.id) return { error: "ما ينفعش تغير صلاحيتك بنفسك" };
+  const { owner, access, all } = await readAccess(form);
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({ owner }).where(eq(users.id, id));
+    await tx.delete(memberships).where(eq(memberships.userId, id));
+    if (access.length) await tx.insert(memberships).values(access.map((item) => ({ ...item, userId: id })));
+  });
+  const kept = new Set(access.map((item) => item.workspaceId));
+  const lost = owner ? [] : all.filter((workspaceId) => !kept.has(workspaceId));
+  if (lost.length) await releaseConversations(id, lost);
+  refresh();
+  return { ok: "تم حفظ الصلاحيات" };
+}
+
+export async function togglePersonAction(form: FormData) {
+  const me = await requireOwner();
+  const id = uuid.parse(form.get("id"));
+  if (id === me.id) return;
+  const [person] = await db.update(users).set({ active: sql`not ${users.active}` }).where(eq(users.id, id)).returning();
+  if (person && !person.active) await db.delete(sessions).where(eq(sessions.userId, id));
+  refresh();
 }
 
 export async function changePasswordAction(_: FormState, form: FormData): Promise<FormState> {
-  const { user } = await requireSession();
+  const user = await requireUser();
   const parsed = z.object({ current: z.string().max(200), password }).safeParse(fields(form));
   if (!parsed.success) return { error: firstIssue(parsed.error) };
   const check = await checkLogin(user.email, parsed.data.current);

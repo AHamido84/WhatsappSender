@@ -4,13 +4,13 @@ import { ActionForm } from "@/components/form";
 import { Gate } from "@/components/gate";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { currentSession } from "@/server/auth";
+import { currentUser } from "@/server/auth";
 
 export const metadata = { title: "تسجيل الدخول" };
 export const dynamic = "force-dynamic";
 
 export default async function LoginPage() {
-  if (await currentSession()) redirect("/");
+  if (await currentUser()) redirect("/");
   const [anyone] = await db.select({ id: users.id }).from(users).limit(1);
   if (!anyone) redirect("/setup");
   return (

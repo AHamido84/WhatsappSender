@@ -4,6 +4,14 @@ import { createServer, type IncomingMessage } from "node:http";
 /** بديل محلي لميتا وGoogle Sheets وmonday، للتجربة والاختبارات من غير حسابات حقيقية */
 export const DEMO = { wabaId: "100200300400500", phoneNumberId: "600700800900100", token: "demo-token", appSecret: "demo-secret" };
 
+/** كل شركة تجريبية برقمها. الرقمين الأخار على نفس حساب واتساب للأعمال */
+export const DEMO_NUMBERS = [
+  { wabaId: DEMO.wabaId, id: DEMO.phoneNumberId, display_phone_number: "+20 100 000 0000", verified_name: "معرض الندى" },
+  { wabaId: "100200300400501", id: "600700800900101", display_phone_number: "+20 100 000 0001", verified_name: "عيادات لمسة" },
+  { wabaId: "100200300400502", id: "600700800900102", display_phone_number: "+20 100 000 0002", verified_name: "برجر الميدان" },
+  { wabaId: "100200300400502", id: "600700800900103", display_phone_number: "+20 100 000 0003", verified_name: "حلويات الميدان" },
+];
+
 export const DEMO_TEMPLATES = [
   {
     id: "9001",
@@ -43,6 +51,7 @@ export const DEMO_TEMPLATES = [
   },
 ];
 
+type DemoNumber = (typeof DEMO_NUMBERS)[number];
 export type Sent = { to?: string; recipient?: string; type: string; biz_opaque_callback_data: string; template?: { name: string; components: unknown[] }; text?: { body: string } };
 
 export type MockOptions = {
@@ -60,7 +69,8 @@ const read = async (request: IncomingMessage) => {
 export async function startMock(port: number, options: MockOptions) {
   const state = {
     sent: [] as Sent[],
-    callback: null as string | null,
+    /** رابط الاستقبال لكل حساب واتساب للأعمال */
+    callbacks: new Map<string, string>(),
     templates: structuredClone(DEMO_TEMPLATES) as Record<string, unknown>[],
     sheet: [
       ["الاسم", "رقم الموبايل", "الحالة", "المدينة", "موافق"],
@@ -82,38 +92,37 @@ export async function startMock(port: number, options: MockOptions) {
     },
   };
 
-  const deliver = async (field: string, value: object) => {
-    if (!state.callback) return;
-    const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: DEMO.wabaId, changes: [{ field, value }] }] });
-    await fetch(state.callback, {
+  const deliver = async (number: DemoNumber, value: object) => {
+    const callback = state.callbacks.get(number.wabaId);
+    if (!callback) return;
+    const metadata = { phone_number_id: number.id, display_phone_number: number.display_phone_number };
+    const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ id: number.wabaId, changes: [{ field: "messages", value: { metadata, ...value } }] }] });
+    await fetch(callback, {
       method: "POST",
       headers: { "content-type": "application/json", "x-hub-signature-256": `sha256=${createHmac("sha256", DEMO.appSecret).update(body).digest("hex")}` },
       body,
     }).catch((error) => console.error("webhook delivery failed", error.message));
   };
-  const metadata = { phone_number_id: DEMO.phoneNumberId, display_phone_number: "+20 100 000 0000" };
-  const status = (id: string, message: Sent, name: string, code?: number) =>
-    deliver("messages", {
-      metadata,
+  const status = (number: DemoNumber, id: string, message: Sent, name: string, code?: number) =>
+    deliver(number, {
       statuses: [{ id, status: name, recipient_id: message.to, biz_opaque_callback_data: message.biz_opaque_callback_data, ...(code ? { errors: [{ code }] } : {}) }],
     });
-  const inbound = (from: string, text: string) =>
-    deliver("messages", {
-      metadata,
+  const inbound = (number: DemoNumber, from: string, text: string) =>
+    deliver(number, {
       contacts: [{ wa_id: from, user_id: `EG.${from}`, profile: { name: "" } }],
       messages: [{ id: `wamid.in.${randomUUID()}`, from, from_user_id: `EG.${from}`, type: "text", timestamp: String(Math.floor(Date.now() / 1000)), text: { body: text } }],
     });
 
   /** نتيجة كل عميل بتتحدد من آخر رقم في موبايله */
-  const simulate = (id: string, message: Sent, delay: number) => {
+  const simulate = (number: DemoNumber, id: string, message: Sent, delay: number) => {
     const last = Number(message.to?.at(-1) ?? 1);
-    const steps: (() => Promise<void>)[] = [() => status(id, message, "sent")];
-    if (last === 9) steps.push(() => status(id, message, "failed", 131049));
+    const steps: (() => Promise<void>)[] = [() => status(number, id, message, "sent")];
+    if (last === 9) steps.push(() => status(number, id, message, "failed", 131049));
     else {
-      steps.push(() => status(id, message, "delivered"));
-      if (last > 2) steps.push(() => status(id, message, "read"));
+      steps.push(() => status(number, id, message, "delivered"));
+      if (last > 2) steps.push(() => status(number, id, message, "read"));
       if (last > 5 && message.type === "template")
-        steps.push(() => inbound(message.to!, ["عايز أطلب", "بكام السعر؟", "التوصيل بياخد قد إيه؟"][last % 3]!));
+        steps.push(() => inbound(number, message.to!, ["عايز أطلب", "بكام السعر؟", "التوصيل بياخد قد إيه؟"][last % 3]!));
     }
     steps.forEach((step, index) => setTimeout(step, delay * (index + 1) + Math.random() * delay));
   };
@@ -153,8 +162,13 @@ export async function startMock(port: number, options: MockOptions) {
 
     // ميتا
     if (request.headers.authorization !== `Bearer ${DEMO.token}`) return reply(401, { error: { message: "Invalid OAuth access token", code: 190 } });
+    const node = path.split("/").at(-2)!;
     if (path.endsWith("/phone_numbers"))
-      return reply(200, { data: [{ id: DEMO.phoneNumberId, display_phone_number: "+20 100 000 0000", verified_name: "معرض الندى", quality_rating: "GREEN", whatsapp_business_manager_messaging_limit: "TIER_2K" }] });
+      return reply(200, {
+        data: DEMO_NUMBERS.filter((number) => number.wabaId === node).map(({ id, display_phone_number, verified_name }) => ({
+          id, display_phone_number, verified_name, quality_rating: "GREEN", whatsapp_business_manager_messaging_limit: "TIER_2K",
+        })),
+      });
     if (path.endsWith("/message_templates")) {
       // صفحتين علشان نختبر سحب كل الصفحات
       const second = url.searchParams.get("after") === "p2";
@@ -165,7 +179,7 @@ export async function startMock(port: number, options: MockOptions) {
       if (callback) {
         const check = await fetch(`${callback}?${new URLSearchParams({ "hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "42" })}`).catch(() => null);
         if ((await check?.text()) !== "42") return reply(400, { error: { message: "Callback verification failed", code: 2200 } });
-        state.callback = callback;
+        state.callbacks.set(node, callback);
       }
       return reply(200, { success: true });
     }
@@ -177,12 +191,13 @@ export async function startMock(port: number, options: MockOptions) {
       if (forced) return reply(forced.status, forced.body);
       if (message.to?.endsWith("0")) return reply(400, { error: { message: "Message undeliverable", code: 131026 } });
       const id = `wamid.${randomUUID()}`;
-      if (options.webhookDelay !== null) simulate(id, message, options.webhookDelay);
+      const number = DEMO_NUMBERS.find((item) => item.id === node);
+      if (options.webhookDelay !== null && number) simulate(number, id, message, options.webhookDelay);
       return reply(200, { messages: [{ id }] });
     }
     return reply(404, { error: { message: "Unknown path", code: 100 } });
   });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   const { port: bound } = server.address() as { port: number };
-  return { state, inbound, deliver, status, url: `http://127.0.0.1:${bound}`, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
+  return { state, url: `http://127.0.0.1:${bound}`, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }

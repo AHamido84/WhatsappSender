@@ -34,7 +34,7 @@ export async function workspaceTotals(workspaceId: string) {
     .select(totals)
     .from(recipients)
     .innerJoin(campaigns, eq(campaigns.id, recipients.campaignId))
-    .where(and(eq(campaigns.workspaceId, workspaceId), sql`${recipients.sentAt} > now() - interval '30 days'`));
+    .where(and(eq(campaigns.workspaceId, workspaceId), sql`${recipients.status} in ('sent', 'delivered', 'read', 'failed') and coalesce(${recipients.sentAt}, ${recipients.claimedAt}) > now() - interval '30 days'`));
   return row!;
 }
 

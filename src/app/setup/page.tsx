@@ -9,7 +9,7 @@ export const metadata = { title: "إعداد البرنامج" };
 export const dynamic = "force-dynamic";
 
 const FIELDS = [
-  { name: "company", label: "اسم الشركة", type: "text", autoComplete: "organization" },
+  { name: "company", label: "أول شركة هتديرها", type: "text", autoComplete: "organization" },
   { name: "name", label: "اسمك", type: "text", autoComplete: "name" },
   { name: "email", label: "الإيميل", type: "email", autoComplete: "username" },
   { name: "password", label: "كلمة السر (10 حروف على الأقل)", type: "password", autoComplete: "new-password" },
