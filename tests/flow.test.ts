@@ -10,7 +10,7 @@ import { releaseStuck, runCampaigns, startDueCampaigns, WAIT_LIMIT } from "@/ser
 import { connectChannel } from "@/server/channels";
 import { parseContacts, saveContacts } from "@/server/import-contacts";
 import { sendReply } from "@/server/conversations";
-import { runDueSyncs } from "@/server/syncs";
+import { runDueSync } from "@/server/syncs";
 import { processWebhooks } from "@/server/webhooks";
 import { DEMO, startMock, type MockOptions } from "../scripts/mock-server";
 
@@ -263,7 +263,7 @@ describe("contact sync", () => {
   }
   const rerun = async () => {
     await db.update(syncs).set({ nextRunAt: new Date(0) });
-    await runDueSyncs();
+    await runDueSync();
     return (await db.select().from(syncs))[0]!;
   };
 

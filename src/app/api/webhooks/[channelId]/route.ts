@@ -1,8 +1,10 @@
 import { eq } from "drizzle-orm";
+import { after } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
 import { channels, webhookEvents } from "@/db/schema";
 import { decrypt, safeEqual, validSignature } from "@/lib/crypto";
+import { drainWebhooks } from "@/server/jobs";
 
 type Context = { params: Promise<{ channelId: string }> };
 
@@ -35,5 +37,6 @@ export async function POST(request: Request, context: Context) {
     return new Response("Bad request", { status: 400 });
   }
   await db.insert(webhookEvents).values({ channelId: channel.id, payload });
+  after(() => drainWebhooks(Date.now() + 20_000));
   return new Response("OK");
 }

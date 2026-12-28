@@ -144,12 +144,20 @@ export async function runSync(sync: Sync) {
   }
 }
 
-export async function runDueSyncs(now = new Date()) {
-  const due = await db
+/** مزامنة واحدة في كل مرة، علشان لو الوقت خلص الباقي يفضل مستني دوره */
+export async function runDueSync(now = new Date()) {
+  const next = db
+    .select({ id: syncs.id })
+    .from(syncs)
+    .where(and(eq(syncs.active, true), lte(syncs.nextRunAt, now)))
+    .orderBy(syncs.nextRunAt)
+    .limit(1)
+    .for("update", { skipLocked: true });
+  const [sync] = await db
     .update(syncs)
     .set({ nextRunAt: sql`${now}::timestamptz + make_interval(mins => ${syncs.everyMinutes})` })
-    .where(and(eq(syncs.active, true), lte(syncs.nextRunAt, now)))
+    .where(inArray(syncs.id, next))
     .returning();
-  for (const sync of due) await runSync(sync);
-  return due.length;
+  if (sync) await runSync(sync);
+  return Boolean(sync);
 }

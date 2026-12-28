@@ -6,10 +6,26 @@ export type Db = NodePgDatabase<typeof schema>;
 
 const store = globalThis as unknown as { __pool?: Pool };
 
+/** شهادة Supabase مش من جهة عامة: الاتصال مشفر دايمًا، وبيتأكد من هوية السيرفر لو DATABASE_CA موجود */
+function tls(url: string) {
+  const ca = process.env.DATABASE_CA;
+  if (ca) return { ssl: { ca } };
+  return /\.supabase\.(com|co)$/.test(new URL(url).hostname) ? { ssl: { rejectUnauthorized: false } } : {};
+}
+
 export function pool() {
   if (!store.__pool) {
-    if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set");
-    store.__pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new Error("DATABASE_URL is not set");
+    store.__pool = new Pool({
+      connectionString: url,
+      // على الاستضافة السحابية بيشتغل نسخ كتير من البرنامج، وكل نسخة ليها اتصالاتها
+      max: process.env.AWS_LAMBDA_FUNCTION_NAME ? 4 : 10,
+      idleTimeoutMillis: 10_000,
+      ...tls(url),
+    });
+    // اتصال مش مستخدم اتقفل من ناحية القاعدة: الـ Pool بيفتح غيره
+    store.__pool.on("error", (error) => console.error("idle database connection closed", error.message));
   }
   return store.__pool;
 }

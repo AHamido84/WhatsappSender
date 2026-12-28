@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { loginAttempts, memberships, sessions, users, workspaces } from "@/db/schema";
 import { COMPANY_HEADER } from "@/lib/company";
 import { hashPassword, randomToken, sha256, verifyPassword } from "@/lib/crypto";
+import { appUrl } from "@/lib/env";
 
 const COOKIE = "session";
 const SESSION_MS = 14 * 86_400_000;
@@ -24,7 +25,7 @@ export async function startSession(userId: string) {
   (await cookies()).set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: (process.env.APP_URL ?? "").startsWith("https://"),
+    secure: appUrl().startsWith("https://"),
     path: "/",
     expires: expiresAt,
   });

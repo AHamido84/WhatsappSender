@@ -17,7 +17,7 @@ export default async function ImportPage() {
             <label className="block">
               <span className="label">ملف CSV</span>
               <input className="field" type="file" name="file" accept=".csv,text/csv" required />
-              <span className="hint block">من Excel: حفظ باسم، ثم CSV UTF-8. أقصى حجم 5 ميجا.</span>
+              <span className="hint block">من Excel: حفظ باسم، ثم CSV UTF-8. أقصى حجم 4 ميجا.</span>
             </label>
             <label className="block">
               <span className="label">وسوم لكل اللي في الملف (اختياري)</span>
