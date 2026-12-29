@@ -76,6 +76,9 @@ export async function startMock(port: number, options: MockOptions) {
     shared: [] as string[],
     /** حالة الرقم لو مش CONNECTED، ورمز التحقق بخطوتين لو عليه رمز */
     phoneStatus: new Map<string, string>(),
+    /** أرقام شغالة على الموبايل كمان، واللي اتطلب من بياناتها */
+    onPhoneApp: new Set<string>(),
+    phoneImports: [] as string[],
     pins: new Map<string, string>(),
     templates: structuredClone(DEMO_TEMPLATES) as Record<string, unknown>[],
     sheet: [
@@ -185,10 +188,17 @@ export async function startMock(port: number, options: MockOptions) {
     if (path.endsWith("/phone_numbers"))
       return reply(200, {
         data: DEMO_NUMBERS.filter((number) => number.wabaId === node).map(({ id, display_phone_number, verified_name }) => ({
-          id, display_phone_number, verified_name, status: state.phoneStatus.get(id) ?? "CONNECTED", quality_rating: "GREEN", whatsapp_business_manager_messaging_limit: "TIER_2K",
+          id, display_phone_number, verified_name, status: state.phoneStatus.get(id) ?? "CONNECTED", is_on_biz_app: state.onPhoneApp.has(id), quality_rating: "GREEN", whatsapp_business_manager_messaging_limit: "TIER_2K",
         })),
       });
+    if (path.endsWith("/smb_app_data")) {
+      const { sync_type: type } = JSON.parse(body) as { sync_type: string };
+      if (!state.onPhoneApp.has(node) || state.phoneImports.includes(type)) return reply(400, { error: { message: "Sync can only be requested once", code: 2593108 } });
+      state.phoneImports.push(type);
+      return reply(200, { messaging_product: "whatsapp", request_id: randomUUID() });
+    }
     if (path.endsWith("/register")) {
+      if (state.onPhoneApp.has(node)) return reply(400, { error: { message: "Number is on the WhatsApp Business app", code: 100 } });
       const { pin } = JSON.parse(body) as { pin: string };
       if (state.pins.has(node) && state.pins.get(node) !== pin) return reply(400, { error: { message: "Two step verification PIN Mismatch", code: 133005 } });
       state.pins.set(node, pin);

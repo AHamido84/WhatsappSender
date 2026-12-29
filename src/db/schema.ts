@@ -119,6 +119,10 @@ export const channels = pgTable(
     needsRegister: boolean("needs_register").notNull().default(false),
     /** رمز التحقق بخطوتين اللي اتحدد وقت التفعيل */
     pinEnc: text("pin_enc"),
+    /** Coexistence: الرقم شغال على تطبيق واتساب للأعمال وعلى البرنامج مع بعض */
+    onPhoneApp: boolean("on_phone_app").notNull().default(false),
+    /** اللي اتطلب من ميتا من بيانات الموبايل. كل نوع بيتطلب مرة واحدة بس، وخلال 24 ساعة من الربط */
+    phoneImports: text("phone_imports").array().notNull().default([]),
     /** null يعني المفتاح دايم أو مش معروف */
     tokenExpiresAt: at("token_expires_at"),
     lastSyncedAt: at("last_synced_at"),

@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { channels, templates } from "@/db/schema";
 import { decrypt, encrypt, randomToken } from "@/lib/crypto";
 import { appUrl } from "@/lib/env";
-import { findPhone, listTemplates, MetaError, parseLimit, registerPhone, subscribeWebhook } from "./meta";
+import { findPhone, listTemplates, MetaError, parseLimit, registerPhone, requestPhoneImport, subscribeWebhook, type PhoneImport } from "./meta";
 
 export const webhookUrl = (channelId: string) =>
   `${appUrl()}/api/webhooks/${channelId}`;
@@ -32,7 +32,11 @@ export async function connectChannel(
     accessTokenEnc: encrypt(input.accessToken),
     appSecretEnc: encrypt(input.appSecret),
     tokenExpiresAt: input.tokenExpiresAt ?? null,
-    needsRegister: UNREGISTERED.includes(phone.status ?? ""),
+    // الرقم اللي على الموبايل متسجل أصلًا، وتسجيله من جديد ممنوع
+    needsRegister: !phone.is_on_biz_app && UNREGISTERED.includes(phone.status ?? ""),
+    onPhoneApp: phone.is_on_biz_app ?? false,
+    // بعد فصل الرقم وربطه من جديد بس، ميتا بتسمح بالسحب تاني
+    phoneImports: existing?.onPhoneApp && existing.webhookOk ? existing.phoneImports : [],
     lastError: null,
   };
   const [channel] = existing
@@ -72,6 +76,25 @@ export async function activateChannel(channel: Channel, typed?: string) {
     .set({ needsRegister: false, pinEnc: encrypt(pin), lastError: channel.webhookOk ? null : "استقبال الرسايل مش شغال" })
     .where(mine);
   return {};
+}
+
+const IMPORTS: PhoneImport[] = ["smb_app_state_sync", "history"];
+
+/** لازم يتطلبوا خلال 24 ساعة من الربط. اللي نجح ما بيتطلبش تاني */
+export async function importFromPhone(channel: Channel) {
+  const done = [...channel.phoneImports];
+  let error: string | undefined;
+  for (const type of IMPORTS.filter((item) => !done.includes(item))) {
+    try {
+      await requestPhoneImport(decrypt(channel.accessTokenEnc), channel.phoneNumberId, type);
+      done.push(type);
+    } catch (problem) {
+      if (!(problem instanceof MetaError)) throw problem;
+      error = problem.message;
+    }
+  }
+  await db.update(channels).set({ phoneImports: done }).where(eq(channels.id, channel.id));
+  return error ? { error: `بيانات الموبايل ما اتسحبتش كلها: ${error}` } : {};
 }
 
 /** ميتا بتنادي الرابط فورًا للتأكد منه، فلازم يكون https وشغال على الإنترنت */

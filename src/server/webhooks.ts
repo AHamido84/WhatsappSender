@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, type Db } from "@/db";
+import { db } from "@/db";
 import {
   autoRules,
   campaigns,
@@ -15,39 +15,11 @@ import {
 } from "@/db/schema";
 import { consentIntent, matchesKeyword } from "@/lib/opt-out";
 import { sendReply } from "./conversations";
+import { findContact, inboundSchema, readContent, upsertContact, type Inbound, type Tx } from "./inbound";
 import { advise } from "./meta";
+import { handlePhoneApp } from "./phone-app";
 
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Channel = typeof channels.$inferSelect;
-
-const media = z.object({ id: z.string(), mime_type: z.string().optional(), caption: z.string().optional(), filename: z.string().optional() });
-const title = z.object({ title: z.string() });
-
-const inboundSchema = z.object({
-  id: z.string(),
-  from: z.string().optional(),
-  from_user_id: z.string().optional(),
-  type: z.string(),
-  timestamp: z.string().optional(),
-  text: z.object({ body: z.string() }).optional(),
-  button: z.object({ text: z.string() }).optional(),
-  interactive: z.object({ button_reply: title.optional(), list_reply: title.optional() }).optional(),
-  reaction: z.object({ emoji: z.string().optional() }).optional(),
-  location: z.object({ latitude: z.number(), longitude: z.number(), name: z.string().optional() }).optional(),
-  image: media.optional(),
-  video: media.optional(),
-  audio: media.optional(),
-  document: media.optional(),
-  sticker: media.optional(),
-  system: z
-    .object({
-      type: z.string().optional(),
-      wa_id: z.string().optional(),
-      user_id: z.string().optional(),
-      previous_user_id: z.string().optional(),
-    })
-    .optional(),
-});
 
 const statusSchema = z.object({
   id: z.string(),
@@ -80,7 +52,6 @@ const payloadSchema = z.object({
   entry: z.array(z.object({ id: z.string(), changes: z.array(z.object({ field: z.string(), value: valueSchema })) })),
 });
 
-type Inbound = z.infer<typeof inboundSchema>;
 type Status = z.infer<typeof statusSchema>;
 type Reply = { workspaceId: string; conversationId: string; body: string };
 
@@ -138,7 +109,8 @@ async function handleEvent(tx: Tx, channelId: string, raw: unknown): Promise<Rep
   const replies: Reply[] = [];
 
   for (const entry of payload.entry) {
-    if (entry.id !== owner.wabaId) continue;
+    // إشعار فصل الحساب بييجي برقم نشاط الوكالة، وحساب العميل جواه
+    if (entry.id !== owner.wabaId && !entry.changes.some((change) => closedAccount(change.value) === owner.wabaId)) continue;
     for (const { field, value } of entry.changes) {
       if (value.metadata) {
         // نفس الحساب ممكن يكون عليه أرقام لأكتر من شركة، والإشعارات كلها بتيجي على رابط واحد
@@ -152,6 +124,7 @@ async function handleEvent(tx: Tx, channelId: string, raw: unknown): Promise<Rep
             ),
           );
         if (!channel) continue;
+        if (await handlePhoneApp(tx, channel, field, value)) continue;
         for (const status of value.statuses ?? []) await handleStatus(tx, channel, status);
         for (const message of value.messages ?? []) {
           const profile = value.contacts?.find(
@@ -173,6 +146,8 @@ async function handleEvent(tx: Tx, channelId: string, raw: unknown): Promise<Rep
   return replies;
 }
 
+const closedAccount = (value: Record<string, unknown>) => (value.waba_info as { waba_id?: string } | undefined)?.waba_id;
+
 async function handleAccountUpdate(tx: Tx, owner: Channel, field: string, value: Record<string, unknown>) {
   const account = eq(channels.wabaId, owner.wabaId);
   if (field === "message_template_status_update" && value.event)
@@ -185,6 +160,11 @@ async function handleAccountUpdate(tx: Tx, owner: Channel, field: string, value:
           eq(templates.metaId, String(value.message_template_id)),
         ),
       );
+  if (field === "account_update") {
+    if (value.event === "PARTNER_REMOVED" || value.event === "ACCOUNT_OFFBOARDED")
+      await tx.update(channels).set({ webhookOk: false, lastError: "الرقم اتفصل عن البرنامج من عند ميتا أو من الموبايل. سجّل الدخول بفيسبوك من جديد" }).where(account);
+    if (value.event === "ACCOUNT_RECONNECTED") await tx.update(channels).set({ webhookOk: true, lastError: null }).where(account);
+  }
   if (field === "business_capability_update") {
     const limit = value.max_daily_conversations_per_business;
     if (typeof limit === "number") await tx.update(channels).set({ dailyLimit: limit < 0 ? null : limit }).where(account);
@@ -193,83 +173,6 @@ async function handleAccountUpdate(tx: Tx, owner: Channel, field: string, value:
 
 const setConsent = (tx: Tx, contactId: string, consent: "subscribed" | "opted_out", source: string) =>
   tx.update(contacts).set({ consent, consentSource: source, consentAt: new Date() }).where(eq(contacts.id, contactId));
-
-async function findContact(tx: Tx, workspaceId: string, phone?: string, waUserId?: string) {
-  if (!phone && !waUserId) return null;
-  const rows = await tx
-    .select()
-    .from(contacts)
-    .where(
-      and(
-        eq(contacts.workspaceId, workspaceId),
-        or(phone ? eq(contacts.phone, phone) : undefined, waUserId ? eq(contacts.waUserId, waUserId) : undefined),
-      ),
-    );
-  // صف الرقم أولى من صف المعرّف
-  return rows.find((row) => phone && row.phone === phone) ?? rows[0] ?? null;
-}
-
-async function upsertContact(
-  tx: Tx,
-  workspaceId: string,
-  message: Inbound,
-  profile: { name?: string; username?: string } | undefined,
-) {
-  const phone = message.from;
-  const waUserId = message.from_user_id;
-  const existing = await findContact(tx, workspaceId, phone, waUserId);
-  if (!existing) {
-    const [created] = await tx
-      .insert(contacts)
-      .values({ workspaceId, phone, waUserId, username: profile?.username, name: profile?.name ?? "" })
-      .returning();
-    return created!;
-  }
-  if (waUserId && existing.waUserId !== waUserId)
-    await tx
-      .update(contacts)
-      .set({ waUserId: null })
-      .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.waUserId, waUserId), ne(contacts.id, existing.id)));
-  await tx
-    .update(contacts)
-    .set({
-      phone: existing.phone ?? phone,
-      waUserId: waUserId ?? existing.waUserId,
-      username: profile?.username ?? existing.username,
-      name: existing.name || (profile?.name ?? ""),
-    })
-    .where(eq(contacts.id, existing.id));
-  return existing;
-}
-
-const LABELS: Record<string, string> = {
-  image: "صورة",
-  video: "فيديو",
-  audio: "رسالة صوتية",
-  document: "ملف",
-  sticker: "ملصق",
-  contacts: "جهة اتصال",
-  order: "طلب من الكتالوج",
-};
-
-function readContent(message: Inbound) {
-  const file = message.image ?? message.video ?? message.audio ?? message.document ?? message.sticker;
-  const spoken =
-    message.text?.body ??
-    message.button?.text ??
-    message.interactive?.button_reply?.title ??
-    message.interactive?.list_reply?.title;
-  const place = message.location;
-  const body =
-    spoken ??
-    file?.caption ??
-    file?.filename ??
-    (place ? `https://maps.google.com/?q=${place.latitude},${place.longitude}` : undefined) ??
-    (message.reaction ? `تفاعل ${message.reaction.emoji ?? ""}`.trim() : undefined) ??
-    LABELS[message.type] ??
-    "رسالة من نوع غير مدعوم";
-  return { body, spoken, mediaId: file?.id, mediaMime: file?.mime_type };
-}
 
 async function handleInbound(
   tx: Tx,
@@ -287,7 +190,7 @@ async function handleInbound(
   const [seen] = await tx.select({ id: messages.id }).from(messages).where(eq(messages.wamid, message.id));
   if (seen) return null;
 
-  const contact = await upsertContact(tx, workspaceId, message, profile);
+  const contact = await upsertContact(tx, workspaceId, { phone: message.from, waUserId: message.from_user_id }, profile);
   const receivedAt = message.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date();
   const content = readContent(message);
 

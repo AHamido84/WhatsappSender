@@ -29,7 +29,7 @@ import { zonedTime } from "@/lib/time";
 import { checkLogin, endSession, requireManager, requireOwner, requireSession, requireUser, startSession, teamOf } from "@/server/auth";
 import { countAudience } from "@/server/audience";
 import { requeueBlocked } from "@/server/campaigns";
-import { activateChannel, connectChannel, connectWebhook, syncTemplates } from "@/server/channels";
+import { activateChannel, connectChannel, connectWebhook, importFromPhone, syncTemplates } from "@/server/channels";
 import { sendReply } from "@/server/conversations";
 import { decodeCsv, ensureTags, parseContacts, saveContacts } from "@/server/import-contacts";
 import { boardIdFrom, readServiceAccount, sheetIdFrom, SourceError } from "@/server/sources";
@@ -139,7 +139,7 @@ export type SignupState = { error?: string; ok?: string; choose?: { sealed: stri
 const optionalId = z.string().regex(/^\d{5,25}$/).optional().catch(undefined);
 const signupSchema = z.union([
   z.object({ sealed: z.string().min(1).max(8000), phoneNumberId: z.string().regex(/^\d{5,25}$/) }),
-  z.object({ code: z.string().min(1).max(4000), wabaId: optionalId, phoneNumberId: optionalId }),
+  z.object({ code: z.string().min(1).max(4000), wabaId: optionalId, phoneNumberId: optionalId, importPhone: z.boolean().optional() }),
 ]);
 
 export async function facebookSignupAction(_: SignupState, input: unknown): Promise<SignupState> {
@@ -154,12 +154,21 @@ export async function facebookSignupAction(_: SignupState, input: unknown): Prom
     if ("phones" in result) return { choose: result };
     refresh();
     return result.error
-      ? { error: `الرقم ${result.phone} اتربط بس لسه مش مفعّل. ${result.error}` }
+      ? { error: `الرقم ${result.phone} اتربط، بس فيه حاجة ناقصة. ${result.error}` }
       : { ok: `تم ربط ${result.phone} وسحب القوالب` };
   } catch (error) {
     if (error instanceof MetaError) return { error: `الربط ما كملش: ${error.message}` };
     throw error;
   }
+}
+
+export async function importFromPhoneAction(_: FormState, form: FormData): Promise<FormState> {
+  const { workspace } = await requireManager();
+  const channel = await ownChannel(workspace.id, form.get("id"));
+  if (!channel?.onPhoneApp) return { error: "الرقم مش موجود" };
+  const { error } = await importFromPhone(channel);
+  refresh();
+  return error ? { error } : { ok: "طلبنا البيانات من ميتا، وهتظهر أول بأول" };
 }
 
 export async function activateChannelAction(_: FormState, form: FormData): Promise<FormState> {

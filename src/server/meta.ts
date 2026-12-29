@@ -63,11 +63,12 @@ export type PhoneInfo = {
   display_phone_number: string;
   verified_name: string;
   status?: string;
+  is_on_biz_app?: boolean;
   quality_rating?: string;
   whatsapp_business_manager_messaging_limit?: string;
 };
 
-const PHONE_FIELDS = "id,display_phone_number,verified_name,status,quality_rating,whatsapp_business_manager_messaging_limit";
+const PHONE_FIELDS = "id,display_phone_number,verified_name,status,is_on_biz_app,quality_rating,whatsapp_business_manager_messaging_limit";
 
 export type MetaTemplate = {
   id: string;
@@ -92,6 +93,11 @@ export const findPhone = async (token: string, wabaId: string, phoneNumberId: st
 /** تفعيل الرقم على Cloud API. لو عليه رمز تحقق بخطوتين لازم يتبعت نفسه، ولو مفيش فالرمز ده بيبقى رمزه */
 export const registerPhone = (token: string, phoneNumberId: string, pin: string) =>
   request(token, `${encodeURIComponent(phoneNumberId)}/register`, { method: "POST", body: { messaging_product: "whatsapp", pin } });
+
+export type PhoneImport = "smb_app_state_sync" | "history";
+/** طلب جهات الاتصال أو المحادثات القديمة من موبايل العميل. البيانات نفسها بتوصل في إشعارات */
+export const requestPhoneImport = (token: string, phoneNumberId: string, type: PhoneImport) =>
+  request(token, `${encodeURIComponent(phoneNumberId)}/smb_app_data`, { method: "POST", body: { messaging_product: "whatsapp", sync_type: type } });
 
 export type MetaAppKeys = { appId: string; appSecret: string };
 const appToken = ({ appId, appSecret }: MetaAppKeys) => `${appId}|${appSecret}`;

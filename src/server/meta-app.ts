@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { channels, metaApp } from "@/db/schema";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { appUrl } from "@/lib/env";
-import { activateChannel, connectChannel } from "./channels";
+import { activateChannel, connectChannel, importFromPhone } from "./channels";
 import { exchangeCode, listPhones, MetaError, readApp, sharedAccounts } from "./meta";
 
 export const appWebhookUrl = () => `${appUrl()}/api/webhooks/app`;
@@ -34,18 +34,18 @@ export async function saveMetaApp(input: { appId: string; appSecret: string; con
 export type PhoneChoice = { id: string; label: string };
 export type SignupResult = { phone: string; error?: string } | { sealed: string; phones: PhoneChoice[] };
 
-type Grant = { workspaceId: string; token: string; expiresAt: string | null; accounts: string[]; until: number };
+type Grant = { workspaceId: string; token: string; expiresAt: string | null; accounts: string[]; importPhone: boolean; until: number };
 
 /** بعد تسجيل الدخول بفيسبوك: مفتاح دايم للشركة، وبعدها الرقم والقوالب واستقبال الرسايل */
 export async function completeSignup(
   workspaceId: string,
-  input: { code: string; wabaId?: string; phoneNumberId?: string },
+  input: { code: string; wabaId?: string; phoneNumberId?: string; importPhone?: boolean },
 ): Promise<SignupResult> {
   const app = await getMetaApp();
   if (!app) throw new MetaError("تسجيل الدخول بفيسبوك لسه مش متفعّل", 0, 400);
   const { token, expiresAt } = await exchangeCode(app, input.code);
   const accounts = input.wabaId ? [input.wabaId] : await sharedAccounts(app, token);
-  return link({ workspaceId, token, expiresAt: expiresAt?.toISOString() ?? null, accounts, until: Date.now() + 15 * 60_000 }, input.phoneNumberId);
+  return link({ workspaceId, token, expiresAt: expiresAt?.toISOString() ?? null, accounts, importPhone: input.importPhone ?? false, until: Date.now() + 15 * 60_000 }, input.phoneNumberId);
 }
 
 /** الكود بيتستخدم مرة واحدة، فالمفتاح بيرجع للمتصفح مشفر لحد ما المدير يختار الرقم */
@@ -78,5 +78,7 @@ async function link(grant: Grant, phoneNumberId?: string): Promise<SignupResult>
     appSecret: app!.appSecret,
     tokenExpiresAt: grant.expiresAt ? new Date(grant.expiresAt) : null,
   });
-  return { phone: channel.displayPhone, ...(channel.needsRegister ? await activateChannel(channel) : {}) };
+  const phone = channel.displayPhone;
+  if (channel.needsRegister) return { phone, ...(await activateChannel(channel)) };
+  return { phone, ...(channel.onPhoneApp && grant.importPhone ? await importFromPhone(channel) : {}) };
 }
