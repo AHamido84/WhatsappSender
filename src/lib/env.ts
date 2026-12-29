@@ -1,2 +1,5 @@
-/** الرابط العام للبرنامج. Render بيحط رابط الموقع في RENDER_EXTERNAL_URL لوحده */
-export const appUrl = () => (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || "http://localhost:3000").replace(/\/$/, "");
+/** الرابط العام للبرنامج. Vercel وRender بيحطوا رابط الموقع لوحدهم */
+export function appUrl() {
+  const { APP_URL, VERCEL_PROJECT_PRODUCTION_URL: vercel, RENDER_EXTERNAL_URL } = process.env;
+  return (APP_URL || (vercel && `https://${vercel}`) || RENDER_EXTERNAL_URL || "http://localhost:3000").replace(/\/$/, "");
+}

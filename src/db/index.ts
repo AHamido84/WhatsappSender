@@ -20,7 +20,8 @@ export function pool() {
     if (!url) throw new Error("DATABASE_URL is not set");
     store.__pool = new Pool({
       connectionString: url,
-      max: 10,
+      // على Vercel بيشتغل أكتر من نسخة من البرنامج، وكل نسخة ليها اتصالاتها
+      max: process.env.VERCEL ? 4 : 10,
       idleTimeoutMillis: 10_000,
       ...tls(url),
     });
