@@ -29,13 +29,14 @@ import { zonedTime } from "@/lib/time";
 import { checkLogin, endSession, requireManager, requireOwner, requireSession, requireUser, startSession, teamOf } from "@/server/auth";
 import { countAudience } from "@/server/audience";
 import { requeueBlocked } from "@/server/campaigns";
-import { activateChannel, connectChannel, connectWebhook, importFromPhone, syncTemplates } from "@/server/channels";
+import { activateChannel, connectWebhook, importFromPhone, syncTemplates } from "@/server/channels";
 import { sendReply } from "@/server/conversations";
 import { decodeCsv, ensureTags, parseContacts, saveContacts } from "@/server/import-contacts";
 import { boardIdFrom, readServiceAccount, sheetIdFrom, SourceError } from "@/server/sources";
 import { openSource } from "@/server/syncs";
 import { BLOCKING_CODES, MetaError } from "@/server/meta";
-import { chooseSignupPhone, completeSignup, saveMetaApp, type PhoneChoice } from "@/server/meta-app";
+import { completeSignup, continueLink, linkWithToken, type NextStep } from "@/server/link-number";
+import { saveMetaApp } from "@/server/meta-app";
 
 export type FormState = { error?: string; ok?: string } | null;
 
@@ -98,27 +99,6 @@ export async function logoutAction() {
 
 const metaId = (label: string) => z.string().trim().regex(/^\d{5,25}$/, `${label} لازم يكون أرقام بس`);
 
-export async function connectChannelAction(_: FormState, form: FormData): Promise<FormState> {
-  const { workspace } = await requireManager();
-  const parsed = z
-    .object({
-      wabaId: metaId("معرّف حساب واتساب للأعمال"),
-      phoneNumberId: metaId("معرّف الرقم"),
-      accessToken: required("مفتاح الوصول", 1000),
-      appSecret: required("سر التطبيق", 200),
-    })
-    .safeParse(fields(form));
-  if (!parsed.success) return { error: firstIssue(parsed.error) };
-  try {
-    await connectChannel(workspace.id, parsed.data);
-  } catch (error) {
-    if (error instanceof MetaError) return { error: `ميتا رفضت الربط: ${error.message}` };
-    throw error;
-  }
-  refresh();
-  return { ok: "تم ربط الرقم وسحب القوالب" };
-}
-
 export async function saveMetaAppAction(_: FormState, form: FormData): Promise<FormState> {
   await requireOwner();
   const parsed = z.object({ appId: metaId("App ID"), appSecret: text(200), configId: metaId("Configuration ID") }).safeParse(fields(form));
@@ -134,24 +114,29 @@ export async function saveMetaAppAction(_: FormState, form: FormData): Promise<F
   return { ok: `تمام، التطبيق «${name}» اتربط. زرار فيسبوك ظهر في إعدادات كل شركة` };
 }
 
-export type SignupState = { error?: string; ok?: string; choose?: { sealed: string; phones: PhoneChoice[] } } | null;
+export type LinkState = { error?: string; ok?: string; next?: NextStep } | null;
 
-const optionalId = z.string().regex(/^\d{5,25}$/).optional().catch(undefined);
-const signupSchema = z.union([
-  z.object({ sealed: z.string().min(1).max(8000), phoneNumberId: z.string().regex(/^\d{5,25}$/) }),
+const optionalId = z.string().trim().regex(/^\d{5,25}$/).optional().catch(undefined);
+const linkSchema = z.union([
+  z.object({ sealed: z.string().min(1).max(8000), phoneNumberId: z.string().regex(/^\d{5,25}$/), takeOver: z.boolean().optional() }),
   z.object({ code: z.string().min(1).max(4000), wabaId: optionalId, phoneNumberId: optionalId, importPhone: z.boolean().optional() }),
+  z.object({ token: z.string().trim().min(1).max(1000), appSecret: z.string().trim().min(1).max(200), wabaId: optionalId, phoneNumberId: optionalId }),
 ]);
 
-export async function facebookSignupAction(_: SignupState, input: unknown): Promise<SignupState> {
+/** بداية الربط بفيسبوك أو بالمفتاح، وبعدها أي خطوة ناقصة */
+export async function linkNumberAction(_: LinkState, input: unknown): Promise<LinkState> {
   const { workspace } = await requireManager();
-  const parsed = signupSchema.safeParse(input);
-  if (!parsed.success) return { error: "فيسبوك ما رجعش بيانات كاملة، جرب تاني" };
+  const parsed = linkSchema.safeParse(input);
+  if (!parsed.success) return { error: "بيانات الربط مش كاملة، جرب تاني" };
+  const { data } = parsed;
   try {
     const result =
-      "sealed" in parsed.data
-        ? await chooseSignupPhone(workspace.id, parsed.data.sealed, parsed.data.phoneNumberId)
-        : await completeSignup(workspace.id, parsed.data);
-    if ("phones" in result) return { choose: result };
+      "sealed" in data
+        ? await continueLink(workspace.id, data)
+        : "code" in data
+          ? await completeSignup(workspace.id, data)
+          : await linkWithToken(workspace.id, data);
+    if ("phones" in result) return { next: result };
     refresh();
     return result.error
       ? { error: `الرقم ${result.phone} اتربط، بس فيه حاجة ناقصة. ${result.error}` }
@@ -196,7 +181,7 @@ export async function retryWebhookAction(_: FormState, form: FormData): Promise<
   if (!channel) return { error: "الرقم مش موجود" };
   const ok = await connectWebhook(channel);
   refresh();
-  return ok ? { ok: "استقبال الرسايل شغال" } : { error: "ميتا ما قدرتش توصل للرابط" };
+  return ok ? { ok: "استقبال الرسايل شغال" } : { error: "الاستقبال لسه مش شغال، والسبب مكتوب فوق" };
 }
 
 export async function syncTemplatesAction(): Promise<FormState> {

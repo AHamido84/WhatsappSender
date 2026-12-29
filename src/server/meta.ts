@@ -112,13 +112,64 @@ export async function exchangeCode({ appId, appSecret }: MetaAppKeys, code: stri
   return { token: result.access_token, expiresAt: result.expires_in ? new Date(Date.now() + result.expires_in * 1000) : null };
 }
 
-/** حسابات واتساب للأعمال اللي العميل سمح للتطبيق بيها */
-export async function sharedAccounts(app: MetaAppKeys, token: string) {
-  const { data } = await request<{ data: { granular_scopes?: { scope: string; target_ids?: string[] }[] } }>(
-    appToken(app),
-    `debug_token?${new URLSearchParams({ input_token: token })}`,
-  );
-  return data.granular_scopes?.find((item) => item.scope === "whatsapp_business_management")?.target_ids ?? [];
+type TokenData = { is_valid?: boolean; expires_at?: number; scopes?: string[]; granular_scopes?: { scope: string; target_ids?: string[] }[] };
+
+/** تفاصيل المفتاح. بيفشل لو السر مش بتاع نفس التطبيق اللي طلّع المفتاح */
+export async function inspectToken(app: MetaAppKeys, token: string) {
+  const { data } = await request<{ data: TokenData }>(appToken(app), `debug_token?${new URLSearchParams({ input_token: token })}`);
+  return {
+    valid: data.is_valid !== false,
+    /** صفر معناه إن المفتاح دايم */
+    expiresAt: data.expires_at ? new Date(data.expires_at * 1000) : null,
+    scopes: data.scopes ?? [],
+    /** فاضية لو الصلاحية على كل الحسابات، مش على حسابات محددة */
+    accounts: data.granular_scopes?.find((item) => item.scope === "whatsapp_business_management")?.target_ids ?? [],
+  };
+}
+
+/** التطبيق اللي طلّع المفتاح */
+export const tokenApp = async (token: string) => (await request<{ id: string }>(token, "app?fields=id")).id;
+
+/** الحسابات اللي اتعمل لها Assign للـ System user صاحب المفتاح */
+export const assignedAccounts = async (token: string) =>
+  (await request<{ data: { id: string }[] }>(token, "me/assigned_whatsapp_business_accounts")).data.map((account) => account.id);
+
+/** الروابط اللي رسايل الرقم بتروح لها دلوقتي من التطبيق ده، والأولوية للرقم ثم الحساب ثم التطبيق */
+export async function phoneCallbacks(token: string, phoneNumberId: string) {
+  const { webhook_configuration: urls } = await request<{
+    webhook_configuration?: { phone_number?: string; whatsapp_business_account?: string; application?: string };
+  }>(token, `${encodeURIComponent(phoneNumberId)}?fields=webhook_configuration`);
+  return { phone: urls?.phone_number || null, account: urls?.whatsapp_business_account || null, app: urls?.application || null };
+}
+
+export const clearPhoneCallback = (token: string, phoneNumberId: string) =>
+  request(token, encodeURIComponent(phoneNumberId), { method: "POST", body: { webhook_configuration: { override_callback_uri: "" } } });
+
+const WEBHOOK_FIELDS = ["messages", "message_template_status_update", "business_capability_update", "user_preferences"];
+const PHONE_APP_FIELDS = ["account_update", "history", "smb_app_state_sync", "smb_message_echoes"];
+
+/** من غير اشتراك على مستوى التطبيق ميتا ما بتبعتش حاجة. لو التطبيق عليه رابط شغال بنسيبه زي ما هو */
+export async function ensureAppWebhook(app: MetaAppKeys, callbackUrl: string, verifyToken: string) {
+  const path = `${encodeURIComponent(app.appId)}/subscriptions`;
+  const { data } = await request<{ data: { object: string; active?: boolean; fields?: (string | { name: string })[] }[] }>(appToken(app), path);
+  const current = data.find((item) => item.object === "whatsapp_business_account");
+  if (current && current.active !== false) {
+    if (!current.fields?.some((field) => (typeof field === "string" ? field : field.name) === "messages"))
+      throw new MetaError("فعّل الحقل messages في تطبيقك عند ميتا، من WhatsApp ثم Configuration، وبعدها جرب الاتصال تاني", 0, 400);
+    return;
+  }
+  const subscribe = (fields: string[]) =>
+    request(appToken(app), path, {
+      method: "POST",
+      body: { object: "whatsapp_business_account", callback_url: callbackUrl, verify_token: verifyToken, fields: fields.join(",") },
+    });
+  try {
+    await subscribe([...WEBHOOK_FIELDS, ...PHONE_APP_FIELDS]);
+  } catch (error) {
+    if (!(error instanceof MetaError) || error.code !== 100) throw error;
+    // حقول الموبايل ممكن ما تكونش متاحة لكل التطبيقات
+    await subscribe(WEBHOOK_FIELDS);
+  }
 }
 
 export async function listTemplates(token: string, wabaId: string): Promise<MetaTemplate[]> {

@@ -130,7 +130,7 @@ export async function companyIssues(ids: string[]): Promise<Issue[]> {
     select workspace_id, display_phone || ': الرقم لسه مش مفعّل للإرسال', '/settings' from channels
       where workspace_id in (${list(ids)}) and needs_register and last_error is null
     union all
-    select workspace_id, display_phone || ': الربط بفيسبوك بينتهي قريب، سجّل الدخول من جديد', '/settings' from channels
+    select workspace_id, display_phone || ': مفتاح الربط بينتهي قريب، جدده من الإعدادات', '/settings' from channels
       where workspace_id in (${list(ids)}) and token_expires_at < now() + interval '10 days'
     union all
     select workspace_id, display_phone || ': جودة الرقم عند ميتا ضعيفة، وممكن الحد اليومي يقل', '/settings' from channels
