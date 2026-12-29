@@ -56,7 +56,7 @@ export function AgencyNav({ owner }: { owner: boolean }) {
     <Items
       links={[
         { href: "/", label: "الشركات", exact: true },
-        ...(owner ? [{ href: "/team", label: "الفريق", exact: false }] : []),
+        ...(owner ? [{ href: "/team", label: "الفريق", exact: false }, { href: "/facebook", label: "ربط فيسبوك", exact: false }] : []),
         { href: "/account", label: "حسابي", exact: false },
       ]}
     />

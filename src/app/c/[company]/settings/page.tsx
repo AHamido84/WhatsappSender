@@ -1,12 +1,17 @@
 import { asc, eq } from "drizzle-orm";
-import { addMemberAction, connectChannelAction, removeMemberAction, retryWebhookAction, saveWorkspaceAction } from "@/app/actions";
+import { activateChannelAction, addMemberAction, connectChannelAction, removeMemberAction, retryWebhookAction, saveWorkspaceAction } from "@/app/actions";
+import NextLink from "next/link";
+import { FacebookConnect } from "@/components/facebook-connect";
 import { ActionForm, ConfirmButton } from "@/components/form";
 import { PageHead } from "@/components/page-head";
 import { PlaceFields } from "@/components/place-fields";
 import { db } from "@/db";
 import { channels } from "@/db/schema";
+import { decrypt } from "@/lib/crypto";
 import { requireManager, teamOf } from "@/server/auth";
 import { webhookUrl } from "@/server/channels";
+import { graphVersion } from "@/server/meta";
+import { getMetaApp } from "@/server/meta-app";
 
 export const metadata = { title: "الإعدادات" };
 
@@ -15,9 +20,10 @@ const QUALITY: Record<string, string> = { GREEN: "عالية", YELLOW: "متوس
 
 export default async function SettingsPage() {
   const { workspace, user, role } = await requireManager();
-  const [linked, team] = await Promise.all([
+  const [linked, team, app] = await Promise.all([
     db.select().from(channels).where(eq(channels.workspaceId, workspace.id)).orderBy(asc(channels.createdAt)),
     teamOf(workspace.id),
+    getMetaApp(),
   ]);
   const hours = Array.from({ length: 24 }, (_, hour) => hour);
   const hourField = (name: string, label: string, value: number) => (
@@ -42,7 +48,21 @@ export default async function SettingsPage() {
                   </p>
                 </div>
                 {channel.lastError && <p className="mt-2 text-brick">{channel.lastError}</p>}
+                {channel.needsRegister && (
+                  <ActionForm action={activateChannelAction} submit="تفعيل الرقم" pendingText="بنفعّل الرقم..." className="mt-3 space-y-3 rounded-lg bg-canvas p-4">
+                    <input type="hidden" name="id" value={channel.id} />
+                    <p>الرقم لازم يتفعّل قبل ما يبعت أي رسالة.</p>
+                    <label className="block max-w-xs"><span className="label">رمز التحقق بخطوتين، لو الرقم عليه رمز</span><input className="field" name="pin" inputMode="numeric" maxLength={6} dir="ltr" autoComplete="off" /></label>
+                  </ActionForm>
+                )}
+                {channel.tokenExpiresAt && <p className="mt-2">الربط بفيسبوك صالح لحد {channel.tokenExpiresAt.toLocaleDateString("ar-EG-u-nu-latn", { dateStyle: "long", timeZone: workspace.timezone })}. جدده بتسجيل الدخول من جديد.</p>}
                 <p className="mt-2">{channel.webhookOk ? "استقبال الرسايل وحالاتها شغال." : "استقبال الرسايل وحالاتها مش شغال، فالردود والتقارير مش هتظهر."}</p>
+                {channel.pinEnc && (
+                  <details className="mt-2">
+                    <summary className="link w-fit">رمز التحقق بخطوتين للرقم</summary>
+                    <p className="mt-2"><bdi dir="ltr" className="select-all font-medium">{decrypt(channel.pinEnc)}</bdi>. هتحتاجه لو نقلت الرقم لبرنامج تاني.</p>
+                  </details>
+                )}
                 <details className="mt-2" open={!channel.webhookOk}>
                   <summary className="link w-fit">بيانات الاستقبال (Webhook)</summary>
                   <dl className="mt-3 space-y-2 rounded-lg bg-canvas p-4">
@@ -55,8 +75,13 @@ export default async function SettingsPage() {
               </li>
             ))}
           </ul>
-          <details open={linked.length === 0}>
-            <summary className="link w-fit text-sm">{linked.length ? "ربط رقم تاني أو تحديث المفتاح" : "ربط رقم من ميتا"}</summary>
+          {app ? (
+            <FacebookConnect appId={app.appId} configId={app.configId} version={graphVersion()} />
+          ) : (
+            role === "owner" && <p className="mb-4 text-sm">علشان الشركات تربط أرقامها بتسجيل الدخول بفيسبوك، <NextLink className="link" href="/facebook">جهّز تطبيق ميتا مرة واحدة</NextLink>.</p>
+          )}
+          <details open={linked.length === 0 && !app}>
+            <summary className="link w-fit text-sm">{app ? "ربط رقم بالبيانات يدوي" : linked.length ? "ربط رقم تاني أو تحديث المفتاح" : "ربط رقم من ميتا"}</summary>
             <div className="mt-4 grid gap-6 lg:grid-cols-[3fr_2fr]">
               <ActionForm action={connectChannelAction} submit="ربط الرقم وسحب القوالب" pendingText="بنتصل بميتا...">
                 <div className="grid gap-4 sm:grid-cols-2">

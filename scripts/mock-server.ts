@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 
 /** بديل محلي لميتا وGoogle Sheets وmonday، للتجربة والاختبارات من غير حسابات حقيقية */
-export const DEMO = { wabaId: "100200300400500", phoneNumberId: "600700800900100", token: "demo-token", appSecret: "demo-secret" };
+export const DEMO = { wabaId: "100200300400500", phoneNumberId: "600700800900100", token: "demo-token", appSecret: "demo-secret", appId: "700800900100200", configId: "800900100200300" };
 
 /** كل شركة تجريبية برقمها. الرقمين الأخار على نفس حساب واتساب للأعمال */
 export const DEMO_NUMBERS = [
@@ -71,6 +71,12 @@ export async function startMock(port: number, options: MockOptions) {
     sent: [] as Sent[],
     /** رابط الاستقبال لكل حساب واتساب للأعمال */
     callbacks: new Map<string, string>(),
+    /** أكواد تسجيل الدخول بفيسبوك: كل كود لمرة واحدة، ومعاه الحسابات اللي العميل سمح بيها */
+    codes: new Map<string, string[]>(),
+    shared: [] as string[],
+    /** حالة الرقم لو مش CONNECTED، ورمز التحقق بخطوتين لو عليه رمز */
+    phoneStatus: new Map<string, string>(),
+    pins: new Map<string, string>(),
     templates: structuredClone(DEMO_TEMPLATES) as Record<string, unknown>[],
     sheet: [
       ["الاسم", "رقم الموبايل", "الحالة", "المدينة", "موافق"],
@@ -161,14 +167,34 @@ export async function startMock(port: number, options: MockOptions) {
     }
 
     // ميتا
+    if (path.endsWith("/oauth/access_token")) {
+      const accounts = state.codes.get(url.searchParams.get("code")!);
+      state.codes.delete(url.searchParams.get("code")!);
+      if (url.searchParams.get("client_id") !== DEMO.appId || url.searchParams.get("client_secret") !== DEMO.appSecret || !accounts)
+        return reply(400, { error: { message: "This authorization code has expired.", code: 100 } });
+      state.shared = accounts;
+      return reply(200, { access_token: DEMO.token, token_type: "bearer", expires_in: 5_184_000 });
+    }
+    if (request.headers.authorization === `Bearer ${DEMO.appId}|${DEMO.appSecret}`) {
+      if (path.endsWith("/debug_token"))
+        return reply(200, { data: { granular_scopes: [{ scope: "whatsapp_business_management", target_ids: state.shared }] } });
+      if (path.endsWith(`/${DEMO.appId}`)) return reply(200, { id: DEMO.appId, name: "تطبيق الوكالة" });
+    }
     if (request.headers.authorization !== `Bearer ${DEMO.token}`) return reply(401, { error: { message: "Invalid OAuth access token", code: 190 } });
     const node = path.split("/").at(-2)!;
     if (path.endsWith("/phone_numbers"))
       return reply(200, {
         data: DEMO_NUMBERS.filter((number) => number.wabaId === node).map(({ id, display_phone_number, verified_name }) => ({
-          id, display_phone_number, verified_name, quality_rating: "GREEN", whatsapp_business_manager_messaging_limit: "TIER_2K",
+          id, display_phone_number, verified_name, status: state.phoneStatus.get(id) ?? "CONNECTED", quality_rating: "GREEN", whatsapp_business_manager_messaging_limit: "TIER_2K",
         })),
       });
+    if (path.endsWith("/register")) {
+      const { pin } = JSON.parse(body) as { pin: string };
+      if (state.pins.has(node) && state.pins.get(node) !== pin) return reply(400, { error: { message: "Two step verification PIN Mismatch", code: 133005 } });
+      state.pins.set(node, pin);
+      state.phoneStatus.delete(node);
+      return reply(200, { success: true });
+    }
     if (path.endsWith("/message_templates")) {
       // صفحتين علشان نختبر سحب كل الصفحات
       const second = url.searchParams.get("after") === "p2";
