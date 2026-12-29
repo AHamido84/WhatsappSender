@@ -30,13 +30,14 @@ export default async function FacebookPage() {
             <li>من Facebook Login for Business ثم Configurations اعمل Configuration من نوع WhatsApp Embedded Signup، بصلاحيتي whatsapp_business_management وwhatsapp_business_messaging. لو ظهر لك اختيار لمدة المفتاح اختار Never، علشان الشركات ما تسجلش الدخول تاني كل 60 يوم. انسخ الـ Configuration ID.</li>
             <li>من App settings ثم Basic انسخ App ID وApp secret. حطهم مع الـ Configuration ID في الفورم واحفظ.</li>
             <li>
-              من WhatsApp ثم Configuration حط بيانات الاستقبال دي، وفعّل الحقول messages وmessage_template_status_update وbusiness_capability_update وuser_preferences وaccount_update:
+              من WhatsApp ثم Configuration حط بيانات الاستقبال دي، وفعّل الحقول messages وmessage_template_status_update وbusiness_capability_update وuser_preferences وaccount_update وhistory وsmb_app_state_sync وsmb_message_echoes:
               <dl className="mt-2 space-y-2 rounded-lg bg-canvas p-4"><Copy label="Callback URL" value={appWebhookUrl()} /><Copy label="Verify token" value={appWebhookToken()} /></dl>
             </li>
           </ol>
           <h3 className="mb-1 mt-6 font-medium">قبل ما عملاءك يسجلوا الدخول</h3>
-          <p>طول ما التطبيق في وضع التطوير، الزرار بيشتغل بس لحسابات فيسبوك اللي ليها دور في التطبيق (Admin أو Developer أو Tester). علشان يشتغل لأي عميل، ميتا بتطلب توثيق نشاط وكالتك، ومراجعة التطبيق (App Review) للصلاحيتين. الخطوات في <a className="link" href="https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/get-started-for-tech-providers" target="_blank" rel="noreferrer">صفحة Tech Provider</a>.</p>
-          <p className="mt-2">الرقم اللي شغال على تطبيق واتساب للأعمال على الموبايل، أو اللي اتضاف من صفحة المطورين عند ميتا، ما ينفعش يتربط بالزرار. التاني تقدر تربطه يدوي من إعدادات الشركة.</p>
+          <p>ميتا لازم توافق على تطبيق الوكالة الأول، زي ما وافقت على Make وغيره: توثيق نشاط الوكالة، وبعده App Review لصلاحيتي whatsapp_business_management وwhatsapp_business_messaging. الخطوات في <a className="link" href="https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/get-started-for-tech-providers" target="_blank" rel="noreferrer">صفحة Tech Provider</a>.</p>
+          <p className="mt-2">قبل الموافقة، جرب الربط العادي (Regular) بحساب فيسبوك ليه دور Admin أو Developer في التطبيق. الـ Coexistence غالبًا هيرفض لحد ما الموافقة تطلع.</p>
+          <p className="mt-2">الرقم اللي اتضاف من صفحة المطورين عند ميتا ما بيظهرش في شاشة فيسبوك، واربطه يدوي من إعدادات الشركة.</p>
         </section>
         <section className="panel">
           <h2 className="mb-4">بيانات التطبيق</h2>

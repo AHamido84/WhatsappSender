@@ -17,6 +17,10 @@ export async function GET(request: Request) {
 
 const schema = z.object({ entry: z.array(z.looseObject({ id: z.string() })) });
 
+/** إشعارات فصل الحساب entry.id فيها رقم نشاط الوكالة، وحساب العميل جوه waba_info */
+const accountOf = (entry: { id: string; changes?: unknown }) =>
+  z.array(z.object({ value: z.object({ waba_info: z.object({ waba_id: z.string() }) }) })).min(1).safeParse(entry.changes).data?.[0]?.value.waba_info.waba_id ?? entry.id;
+
 export async function POST(request: Request) {
   const app = await getMetaApp();
   if (!app) return new Response("Not found", { status: 404 });
@@ -28,10 +32,10 @@ export async function POST(request: Request) {
   } catch {
     return new Response("Bad request", { status: 400 });
   }
-  const accounts = payload.entry.map((entry) => entry.id);
+  const accounts = payload.entry.map(accountOf);
   const known = accounts.length ? await db.select({ id: channels.id, wabaId: channels.wabaId }).from(channels).where(inArray(channels.wabaId, accounts)) : [];
   const events = payload.entry.flatMap((entry) => {
-    const channel = known.find((item) => item.wabaId === entry.id);
+    const channel = known.find((item) => item.wabaId === accountOf(entry));
     return channel ? [{ channelId: channel.id, payload: { entry: [entry] } }] : [];
   });
   if (events.length) {

@@ -1,5 +1,5 @@
 import { asc, eq } from "drizzle-orm";
-import { activateChannelAction, addMemberAction, connectChannelAction, removeMemberAction, retryWebhookAction, saveWorkspaceAction } from "@/app/actions";
+import { activateChannelAction, addMemberAction, connectChannelAction, importFromPhoneAction, removeMemberAction, retryWebhookAction, saveWorkspaceAction } from "@/app/actions";
 import NextLink from "next/link";
 import { FacebookConnect } from "@/components/facebook-connect";
 import { ActionForm, ConfirmButton } from "@/components/form";
@@ -53,6 +53,13 @@ export default async function SettingsPage() {
                     <input type="hidden" name="id" value={channel.id} />
                     <p>الرقم لازم يتفعّل قبل ما يبعت أي رسالة.</p>
                     <label className="block max-w-xs"><span className="label">رمز التحقق بخطوتين، لو الرقم عليه رمز</span><input className="field" name="pin" inputMode="numeric" maxLength={6} dir="ltr" autoComplete="off" /></label>
+                  </ActionForm>
+                )}
+                {channel.onPhoneApp && <p className="mt-2">شغال على الموبايل والبرنامج مع بعض. افتح تطبيق واتساب للأعمال على الموبايل بانتظام علشان الربط يفضل شغال.</p>}
+                {channel.onPhoneApp && channel.phoneImports.length < 2 && (
+                  <ActionForm action={importFromPhoneAction} submit="سحب جهات الاتصال والمحادثات من الموبايل" buttonClass="btn btn-quiet" className="mt-3">
+                    <input type="hidden" name="id" value={channel.id} />
+                    <p className="hint">متاح خلال 24 ساعة من الربط بس.</p>
                   </ActionForm>
                 )}
                 {channel.tokenExpiresAt && <p className="mt-2">الربط بفيسبوك صالح لحد {channel.tokenExpiresAt.toLocaleDateString("ar-EG-u-nu-latn", { dateStyle: "long", timeZone: workspace.timezone })}. جدده بتسجيل الدخول من جديد.</p>}
