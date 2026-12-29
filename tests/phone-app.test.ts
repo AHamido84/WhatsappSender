@@ -3,17 +3,22 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db, pool } from "@/db";
 import { autoRules, channels, contacts, conversations, messages, webhookEvents, workspaces } from "@/db/schema";
 import { importFromPhone } from "@/server/channels";
-import { completeSignup, saveMetaApp } from "@/server/meta-app";
+import { completeSignup } from "@/server/link-number";
+import { saveMetaApp } from "@/server/meta-app";
 import { processWebhooks } from "@/server/webhooks";
 import { DEMO, DEMO_NUMBERS, startMock } from "../scripts/mock-server";
+import { startSite } from "./site";
 
 let mock: Awaited<ReturnType<typeof startMock>>;
+let closeSite: () => Promise<unknown>;
 beforeAll(async () => {
+  closeSite = await startSite();
   mock = await startMock(0, { webhookDelay: null });
   process.env.META_GRAPH_URL = mock.url;
 });
 afterAll(async () => {
   await mock.close();
+  await closeSite();
   await pool().end();
 });
 

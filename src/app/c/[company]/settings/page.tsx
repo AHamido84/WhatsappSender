@@ -1,10 +1,10 @@
 import { asc, eq } from "drizzle-orm";
-import { activateChannelAction, addMemberAction, connectChannelAction, importFromPhoneAction, removeMemberAction, retryWebhookAction, saveWorkspaceAction } from "@/app/actions";
-import NextLink from "next/link";
+import { activateChannelAction, addMemberAction, importFromPhoneAction, removeMemberAction, retryWebhookAction, saveWorkspaceAction } from "@/app/actions";
 import { FacebookConnect } from "@/components/facebook-connect";
 import { ActionForm, ConfirmButton } from "@/components/form";
 import { PageHead } from "@/components/page-head";
 import { PlaceFields } from "@/components/place-fields";
+import { TokenConnect } from "@/components/token-connect";
 import { db } from "@/db";
 import { channels } from "@/db/schema";
 import { decrypt } from "@/lib/crypto";
@@ -62,7 +62,7 @@ export default async function SettingsPage() {
                     <p className="hint">متاح خلال 24 ساعة من الربط بس.</p>
                   </ActionForm>
                 )}
-                {channel.tokenExpiresAt && <p className="mt-2">الربط بفيسبوك صالح لحد {channel.tokenExpiresAt.toLocaleDateString("ar-EG-u-nu-latn", { dateStyle: "long", timeZone: workspace.timezone })}. جدده بتسجيل الدخول من جديد.</p>}
+                {channel.tokenExpiresAt && <p className="mt-2">مفتاح الربط صالح لحد {channel.tokenExpiresAt.toLocaleDateString("ar-EG-u-nu-latn", { dateStyle: "long", timeZone: workspace.timezone })}. جدد الربط قبلها.</p>}
                 <p className="mt-2">{channel.webhookOk ? "استقبال الرسايل وحالاتها شغال." : "استقبال الرسايل وحالاتها مش شغال، فالردود والتقارير مش هتظهر."}</p>
                 {channel.pinEnc && (
                   <details className="mt-2">
@@ -82,30 +82,28 @@ export default async function SettingsPage() {
               </li>
             ))}
           </ul>
-          {app ? (
-            <FacebookConnect appId={app.appId} configId={app.configId} version={graphVersion()} />
-          ) : (
-            role === "owner" && <p className="mb-4 text-sm">علشان الشركات تربط أرقامها بتسجيل الدخول بفيسبوك، <NextLink className="link" href="/facebook">جهّز تطبيق ميتا مرة واحدة</NextLink>.</p>
-          )}
-          <details open={linked.length === 0 && !app}>
-            <summary className="link w-fit text-sm">{app ? "ربط رقم بالبيانات يدوي" : linked.length ? "ربط رقم تاني أو تحديث المفتاح" : "ربط رقم من ميتا"}</summary>
-            <div className="mt-4 grid gap-6 lg:grid-cols-[3fr_2fr]">
-              <ActionForm action={connectChannelAction} submit="ربط الرقم وسحب القوالب" pendingText="بنتصل بميتا...">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label><span className="label">معرّف حساب واتساب للأعمال (WABA ID)</span><input className="field" name="wabaId" inputMode="numeric" dir="ltr" required /></label>
-                  <label><span className="label">معرّف الرقم (Phone number ID)</span><input className="field" name="phoneNumberId" inputMode="numeric" dir="ltr" required /></label>
-                  <label><span className="label">مفتاح الوصول الدائم (Access token)</span><input className="field" name="accessToken" type="password" autoComplete="off" dir="ltr" required /></label>
-                  <label><span className="label">سر التطبيق (App secret)</span><input className="field" name="appSecret" type="password" autoComplete="off" dir="ltr" required /></label>
-                </div>
-              </ActionForm>
-              <ol className="list-decimal space-y-1 ps-5 text-sm leading-7">
-                <li>المعرّفين من <a className="link" href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">تطبيقك عند ميتا</a>: WhatsApp ثم API Setup.</li>
-                <li>سر التطبيق من App settings ثم Basic.</li>
-                <li>المفتاح الدائم من Business settings ثم System users، بصلاحيتي whatsapp_business_messaging وwhatsapp_business_management.</li>
-                <li>المفتاح المؤقت بيقف بعد 24 ساعة، فاستخدمه للتجربة بس.</li>
-              </ol>
+          <details open={linked.length === 0}>
+            <summary className="link w-fit text-sm">{linked.length ? "ربط رقم تاني أو تجديد المفتاح" : "ربط رقم من ميتا"}</summary>
+            <div className="mt-4 grid gap-6 lg:grid-cols-2">
+              <TokenConnect />
+              <div className="text-sm leading-7">
+                <h3 className="mb-1 font-medium">تجيبهم منين</h3>
+                <ol className="list-decimal space-y-2 ps-5">
+                  <li>افتح <a className="link" href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">تطبيقاتك عند ميتا</a> وادخل على التطبيق اللي عليه واتساب. لو مفيش، اعمل تطبيق باستخدام «Connect with customers through WhatsApp» على نفس حساب الأعمال اللي عليه الرقم.</li>
+                  <li>من App settings ثم Basic انسخ App secret.</li>
+                  <li>من <a className="link" href="https://business.facebook.com/settings/system-users" target="_blank" rel="noreferrer">System users</a> ضيف مستخدم Admin، ومن Assign assets اديله التطبيق وWhatsApp account وMessaging account بتحكم كامل.</li>
+                  <li>دوس Generate token، واختار التطبيق ومدة Never، وعلّم على whatsapp_business_management وwhatsapp_business_messaging، وانسخ المفتاح.</li>
+                </ol>
+                <p className="mt-3">الرقم مش هيتسجل من جديد، وواتساب على الموبايل هيفضل شغال زي ما هو.</p>
+              </div>
             </div>
           </details>
+          {app && (
+            <details className="mt-4">
+              <summary className="link w-fit text-sm">الربط بتسجيل الدخول بفيسبوك</summary>
+              <div className="mt-4"><FacebookConnect appId={app.appId} configId={app.configId} version={graphVersion()} /></div>
+            </details>
+          )}
         </section>
 
         <section className="panel">

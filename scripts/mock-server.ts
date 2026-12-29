@@ -66,6 +66,11 @@ const read = async (request: IncomingMessage) => {
   return Buffer.concat(chunks).toString("utf8");
 };
 
+const answers = async (callback: string, token: string) => {
+  const check = await fetch(`${callback}?${new URLSearchParams({ "hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "42" })}`).catch(() => null);
+  return (await check?.text()) === "42";
+};
+
 export async function startMock(port: number, options: MockOptions) {
   const state = {
     sent: [] as Sent[],
@@ -80,6 +85,13 @@ export async function startMock(port: number, options: MockOptions) {
     onPhoneApp: new Set<string>(),
     phoneImports: [] as string[],
     pins: new Map<string, string>(),
+    /** تفاصيل المفتاح، والحسابات المتعيّنة للـ System user */
+    token: { expires_at: 0, scopes: ["whatsapp_business_management", "whatsapp_business_messaging"] },
+    assigned: [] as string[],
+    /** اشتراك التطبيق نفسه، والرابط اللي على مستوى الرقم */
+    appWebhook: null as { callback_url: string; fields: string[] } | null,
+    refusedFields: [] as string[],
+    phoneCallbacks: new Map<string, string>(),
     templates: structuredClone(DEMO_TEMPLATES) as Record<string, unknown>[],
     sheet: [
       ["الاسم", "رقم الموبايل", "الحالة", "المدينة", "موافق"],
@@ -180,11 +192,32 @@ export async function startMock(port: number, options: MockOptions) {
     }
     if (request.headers.authorization === `Bearer ${DEMO.appId}|${DEMO.appSecret}`) {
       if (path.endsWith("/debug_token"))
-        return reply(200, { data: { granular_scopes: [{ scope: "whatsapp_business_management", target_ids: state.shared }] } });
+        return reply(200, { data: { is_valid: true, ...state.token, granular_scopes: [{ scope: "whatsapp_business_management", ...(state.shared.length ? { target_ids: state.shared } : {}) }] } });
+      if (path.endsWith("/subscriptions")) {
+        if (request.method === "GET")
+          return reply(200, { data: state.appWebhook ? [{ object: "whatsapp_business_account", active: true, callback_url: state.appWebhook.callback_url, fields: state.appWebhook.fields.map((name) => ({ name, version: "v26.0" })) }] : [] });
+        const { callback_url: callback, verify_token: token, fields } = JSON.parse(body) as Record<string, string>;
+        if (fields!.split(",").some((field) => state.refusedFields.includes(field))) return reply(400, { error: { message: "Invalid field", code: 100 } });
+        if (!(await answers(callback!, token!))) return reply(400, { error: { message: "Callback verification failed", code: 2200 } });
+        state.appWebhook = { callback_url: callback!, fields: fields!.split(",") };
+        return reply(200, { success: true });
+      }
       if (path.endsWith(`/${DEMO.appId}`)) return reply(200, { id: DEMO.appId, name: "تطبيق الوكالة" });
     }
     if (request.headers.authorization !== `Bearer ${DEMO.token}`) return reply(401, { error: { message: "Invalid OAuth access token", code: 190 } });
     const node = path.split("/").at(-2)!;
+    if (path.endsWith("/app")) return reply(200, { id: DEMO.appId });
+    if (path.endsWith("/me/assigned_whatsapp_business_accounts")) return reply(200, { data: state.assigned.map((id) => ({ id })) });
+    const single = DEMO_NUMBERS.find((number) => path.endsWith(`/${number.id}`));
+    if (single && request.method === "POST") {
+      state.phoneCallbacks.delete(single.id);
+      return reply(200, { success: true });
+    }
+    if (single)
+      return reply(200, {
+        id: single.id,
+        webhook_configuration: { phone_number: state.phoneCallbacks.get(single.id), whatsapp_business_account: state.callbacks.get(single.wabaId), application: state.appWebhook?.callback_url },
+      });
     if (path.endsWith("/phone_numbers"))
       return reply(200, {
         data: DEMO_NUMBERS.filter((number) => number.wabaId === node).map(({ id, display_phone_number, verified_name }) => ({
@@ -213,8 +246,7 @@ export async function startMock(port: number, options: MockOptions) {
     if (path.endsWith("/subscribed_apps")) {
       const { override_callback_uri: callback, verify_token: token } = body ? JSON.parse(body) : {};
       if (callback) {
-        const check = await fetch(`${callback}?${new URLSearchParams({ "hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "42" })}`).catch(() => null);
-        if ((await check?.text()) !== "42") return reply(400, { error: { message: "Callback verification failed", code: 2200 } });
+        if (!(await answers(callback, token))) return reply(400, { error: { message: "Callback verification failed", code: 2200 } });
         state.callbacks.set(node, callback);
       }
       return reply(200, { success: true });

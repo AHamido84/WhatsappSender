@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { channels, templates } from "@/db/schema";
 import { decrypt, encrypt, randomToken } from "@/lib/crypto";
 import { appUrl } from "@/lib/env";
-import { findPhone, listTemplates, MetaError, parseLimit, registerPhone, requestPhoneImport, subscribeWebhook, type PhoneImport } from "./meta";
+import { ensureAppWebhook, findPhone, listTemplates, MetaError, parseLimit, registerPhone, requestPhoneImport, subscribeWebhook, tokenApp, type PhoneImport } from "./meta";
 
 export const webhookUrl = (channelId: string) =>
   `${appUrl()}/api/webhooks/${channelId}`;
@@ -99,8 +99,11 @@ export async function importFromPhone(channel: Channel) {
 
 /** ميتا بتنادي الرابط فورًا للتأكد منه، فلازم يكون https وشغال على الإنترنت */
 export async function connectWebhook(channel: Channel) {
+  const token = decrypt(channel.accessTokenEnc);
+  const url = webhookUrl(channel.id);
   try {
-    await subscribeWebhook(decrypt(channel.accessTokenEnc), channel.wabaId, webhookUrl(channel.id), channel.verifyToken);
+    await ensureAppWebhook({ appId: await tokenApp(token), appSecret: decrypt(channel.appSecretEnc) }, url, channel.verifyToken);
+    await subscribeWebhook(token, channel.wabaId, url, channel.verifyToken);
     await db.update(channels).set({ webhookOk: true, lastError: null }).where(eq(channels.id, channel.id));
     return true;
   } catch (error) {

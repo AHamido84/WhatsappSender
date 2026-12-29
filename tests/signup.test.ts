@@ -5,16 +5,21 @@ import { channels, metaApp, templates, workspaces } from "@/db/schema";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { activateChannel } from "@/server/channels";
 import { companyIssues } from "@/server/company-stats";
-import { chooseSignupPhone, completeSignup, getMetaApp, saveMetaApp } from "@/server/meta-app";
+import { completeSignup, continueLink } from "@/server/link-number";
+import { getMetaApp, saveMetaApp } from "@/server/meta-app";
 import { DEMO, DEMO_NUMBERS, startMock } from "../scripts/mock-server";
+import { startSite } from "./site";
 
 let mock: Awaited<ReturnType<typeof startMock>>;
+let closeSite: () => Promise<unknown>;
 beforeAll(async () => {
+  closeSite = await startSite();
   mock = await startMock(0, { webhookDelay: null });
   process.env.META_GRAPH_URL = mock.url;
 });
 afterAll(async () => {
   await mock.close();
+  await closeSite();
   await pool().end();
 });
 
@@ -78,10 +83,10 @@ describe("signing in with Facebook", () => {
     expect(result.phones.map((phone) => phone.id)).toEqual([third.id, fourth.id]);
     expect(result.sealed).not.toContain(DEMO.token);
     expect(await db.select().from(channels)).toHaveLength(0);
-    await expect(chooseSignupPhone(crypto.randomUUID(), result.sealed, fourth.id)).rejects.toThrow("انتهى");
-    await expect(chooseSignupPhone(company, "junk", fourth.id)).rejects.toThrow("انتهى");
-    await expect(chooseSignupPhone(company, result.sealed, first.id)).rejects.toThrow("مفيش رقم");
-    expect(await chooseSignupPhone(company, result.sealed, fourth.id)).toEqual({ phone: fourth.display_phone_number });
+    await expect(continueLink(crypto.randomUUID(), { sealed: result.sealed, phoneNumberId: fourth.id })).rejects.toThrow("انتهى");
+    await expect(continueLink(company, { sealed: "junk", phoneNumberId: fourth.id })).rejects.toThrow("انتهى");
+    await expect(continueLink(company, { sealed: result.sealed, phoneNumberId: first.id })).rejects.toThrow("مفيش رقم");
+    expect(await continueLink(company, { sealed: result.sealed, phoneNumberId: fourth.id })).toEqual({ phone: fourth.display_phone_number });
   });
   it("refuses a used code and a number that belongs to another company", async () => {
     await completeSignup(company, { code: "code" });

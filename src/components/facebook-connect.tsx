@@ -2,8 +2,9 @@
 
 import Script from "next/script";
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
-import { facebookSignupAction } from "@/app/actions";
+import { linkNumberAction } from "@/app/actions";
 import { Notice } from "./form";
+import { LinkNextStep } from "./token-connect";
 
 type LoginResponse = { authResponse?: { code?: string } | null };
 type FacebookSdk = {
@@ -36,7 +37,7 @@ const PROBLEMS: Record<string, string> = {
 
 /** شاشة ميتا الرسمية: العميل بيدخل بحسابه ويختار حساب واتساب والرقم، والباقي بيتسحب لوحده */
 export function FacebookConnect({ appId, configId, version }: { appId: string; configId: string; version: string }) {
-  const [state, run, pending] = useActionState(facebookSignupAction, null);
+  const [state, run, pending] = useActionState(linkNumberAction, null);
   const [sdkState, setSdkState] = useState<"loading" | "ready" | "failed">("loading");
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState("");
@@ -114,23 +115,8 @@ export function FacebookConnect({ appId, configId, version }: { appId: string; c
         }}
         onError={() => setSdkState("failed")}
       />
-      {state?.choose && !busy ? (
-        <form
-          className="space-y-3 rounded-lg bg-canvas p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const phoneNumberId = String(new FormData(event.currentTarget).get("phone"));
-            startTransition(() => run({ sealed: state.choose!.sealed, phoneNumberId }));
-          }}
-        >
-          <label className="block max-w-md">
-            <span className="label">الحساب عليه أكتر من رقم. اختار رقم الشركة دي</span>
-            <select className="field" name="phone">
-              {state.choose.phones.map((phone) => <option key={phone.id} value={phone.id}>{phone.label}</option>)}
-            </select>
-          </label>
-          <button className="btn btn-main">ربط الرقم</button>
-        </form>
+      {state?.next && !busy ? (
+        <LinkNextStep next={state.next} run={run} />
       ) : (
         <>
           <fieldset disabled={busy} className="mb-4 grid gap-3 md:grid-cols-2">
