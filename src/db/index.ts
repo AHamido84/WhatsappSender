@@ -10,7 +10,8 @@ const store = globalThis as unknown as { __pool?: Pool };
 function tls(url: string) {
   const ca = process.env.DATABASE_CA;
   if (ca) return { ssl: { ca } };
-  return /\.supabase\.(com|co)$/.test(new URL(url).hostname) ? { ssl: { rejectUnauthorized: false } } : {};
+  // من غير new URL: لو الرابط غلط رسالة الخطأ بتاعته بتطبع كلمة السر
+  return /@[^/@]+\.supabase\.(com|co)(:\d+)?(\/|\?|$)/.test(url) ? { ssl: { rejectUnauthorized: false } } : {};
 }
 
 export function pool() {
@@ -19,8 +20,8 @@ export function pool() {
     if (!url) throw new Error("DATABASE_URL is not set");
     store.__pool = new Pool({
       connectionString: url,
-      // على الاستضافة السحابية بيشتغل نسخ كتير من البرنامج، وكل نسخة ليها اتصالاتها
-      max: process.env.AWS_LAMBDA_FUNCTION_NAME ? 4 : 10,
+      // على Vercel بيشتغل أكتر من نسخة من البرنامج، وكل نسخة ليها اتصالاتها
+      max: process.env.VERCEL ? 4 : 10,
       idleTimeoutMillis: 10_000,
       ...tls(url),
     });
