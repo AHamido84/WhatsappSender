@@ -29,12 +29,13 @@ import { zonedTime } from "@/lib/time";
 import { checkLogin, endSession, requireManager, requireOwner, requireSession, requireUser, startSession, teamOf } from "@/server/auth";
 import { countAudience } from "@/server/audience";
 import { requeueBlocked } from "@/server/campaigns";
-import { connectChannel, connectWebhook, syncTemplates } from "@/server/channels";
+import { activateChannel, connectChannel, connectWebhook, syncTemplates } from "@/server/channels";
 import { sendReply } from "@/server/conversations";
 import { decodeCsv, ensureTags, parseContacts, saveContacts } from "@/server/import-contacts";
 import { boardIdFrom, readServiceAccount, sheetIdFrom, SourceError } from "@/server/sources";
 import { openSource } from "@/server/syncs";
 import { BLOCKING_CODES, MetaError } from "@/server/meta";
+import { chooseSignupPhone, completeSignup, saveMetaApp, type PhoneChoice } from "@/server/meta-app";
 
 export type FormState = { error?: string; ok?: string } | null;
 
@@ -116,6 +117,60 @@ export async function connectChannelAction(_: FormState, form: FormData): Promis
   }
   refresh();
   return { ok: "تم ربط الرقم وسحب القوالب" };
+}
+
+export async function saveMetaAppAction(_: FormState, form: FormData): Promise<FormState> {
+  await requireOwner();
+  const parsed = z.object({ appId: metaId("App ID"), appSecret: text(200), configId: metaId("Configuration ID") }).safeParse(fields(form));
+  if (!parsed.success) return { error: firstIssue(parsed.error) };
+  let name: string;
+  try {
+    name = await saveMetaApp(parsed.data);
+  } catch (error) {
+    if (error instanceof MetaError) return { error: `ميتا ما قبلتش البيانات: ${error.message}` };
+    throw error;
+  }
+  refresh();
+  return { ok: `تمام، التطبيق «${name}» اتربط. زرار فيسبوك ظهر في إعدادات كل شركة` };
+}
+
+export type SignupState = { error?: string; ok?: string; choose?: { sealed: string; phones: PhoneChoice[] } } | null;
+
+const optionalId = z.string().regex(/^\d{5,25}$/).optional().catch(undefined);
+const signupSchema = z.union([
+  z.object({ sealed: z.string().min(1).max(8000), phoneNumberId: z.string().regex(/^\d{5,25}$/) }),
+  z.object({ code: z.string().min(1).max(4000), wabaId: optionalId, phoneNumberId: optionalId }),
+]);
+
+export async function facebookSignupAction(_: SignupState, input: unknown): Promise<SignupState> {
+  const { workspace } = await requireManager();
+  const parsed = signupSchema.safeParse(input);
+  if (!parsed.success) return { error: "فيسبوك ما رجعش بيانات كاملة، جرب تاني" };
+  try {
+    const result =
+      "sealed" in parsed.data
+        ? await chooseSignupPhone(workspace.id, parsed.data.sealed, parsed.data.phoneNumberId)
+        : await completeSignup(workspace.id, parsed.data);
+    if ("phones" in result) return { choose: result };
+    refresh();
+    return result.error
+      ? { error: `الرقم ${result.phone} اتربط بس لسه مش مفعّل. ${result.error}` }
+      : { ok: `تم ربط ${result.phone} وسحب القوالب` };
+  } catch (error) {
+    if (error instanceof MetaError) return { error: `الربط ما كملش: ${error.message}` };
+    throw error;
+  }
+}
+
+export async function activateChannelAction(_: FormState, form: FormData): Promise<FormState> {
+  const { workspace } = await requireManager();
+  const pin = z.string().regex(/^(\d{6})?$/).safeParse(form.get("pin"));
+  if (!pin.success) return { error: "الرمز لازم يكون 6 أرقام" };
+  const channel = await ownChannel(workspace.id, form.get("id"));
+  if (!channel) return { error: "الرقم مش موجود" };
+  const { error } = await activateChannel(channel, pin.data || undefined);
+  refresh();
+  return error ? { error } : { ok: "الرقم اتفعّل وجاهز للإرسال" };
 }
 
 async function ownChannel(workspaceId: string, id: FormDataEntryValue | null) {

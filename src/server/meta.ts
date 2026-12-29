@@ -15,16 +15,16 @@ export class MetaError extends Error {
   }
 }
 
-const base = () =>
-  `${process.env.META_GRAPH_URL ?? "https://graph.facebook.com"}/${process.env.META_GRAPH_VERSION ?? "v26.0"}`;
+export const graphVersion = () => process.env.META_GRAPH_VERSION || "v26.0";
+const base = () => `${process.env.META_GRAPH_URL ?? "https://graph.facebook.com"}/${graphVersion()}`;
 
-async function request<T>(token: string, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+async function request<T>(token: string | null, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   let response: Response;
   let text: string;
   try {
     response = await fetch(path.startsWith("http") ? path : `${base()}/${path}`, {
       method: init.method ?? "GET",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
@@ -62,11 +62,12 @@ export type PhoneInfo = {
   id: string;
   display_phone_number: string;
   verified_name: string;
+  status?: string;
   quality_rating?: string;
   whatsapp_business_manager_messaging_limit?: string;
 };
 
-const PHONE_FIELDS = "id,display_phone_number,verified_name,quality_rating,whatsapp_business_manager_messaging_limit";
+const PHONE_FIELDS = "id,display_phone_number,verified_name,status,quality_rating,whatsapp_business_manager_messaging_limit";
 
 export type MetaTemplate = {
   id: string;
@@ -78,11 +79,40 @@ export type MetaTemplate = {
   components: TemplateComponent[];
 };
 
-/** الرقم لازم يكون تابع لنفس حساب واتساب للأعمال */
-export async function findPhone(token: string, wabaId: string, phoneNumberId: string) {
+export async function listPhones(token: string, wabaId: string) {
   const query = new URLSearchParams({ fields: PHONE_FIELDS, limit: "100" });
   const { data } = await request<{ data: PhoneInfo[] }>(token, `${encodeURIComponent(wabaId)}/phone_numbers?${query}`);
-  return data.find((phone) => phone.id === phoneNumberId) ?? null;
+  return data;
+}
+
+/** الرقم لازم يكون تابع لنفس حساب واتساب للأعمال */
+export const findPhone = async (token: string, wabaId: string, phoneNumberId: string) =>
+  (await listPhones(token, wabaId)).find((phone) => phone.id === phoneNumberId) ?? null;
+
+/** تفعيل الرقم على Cloud API. لو عليه رمز تحقق بخطوتين لازم يتبعت نفسه، ولو مفيش فالرمز ده بيبقى رمزه */
+export const registerPhone = (token: string, phoneNumberId: string, pin: string) =>
+  request(token, `${encodeURIComponent(phoneNumberId)}/register`, { method: "POST", body: { messaging_product: "whatsapp", pin } });
+
+export type MetaAppKeys = { appId: string; appSecret: string };
+const appToken = ({ appId, appSecret }: MetaAppKeys) => `${appId}|${appSecret}`;
+
+/** بيفشل لو الـ App ID أو السر غلط */
+export const readApp = (app: MetaAppKeys) => request<{ id: string; name: string }>(appToken(app), `${encodeURIComponent(app.appId)}?fields=id,name`);
+
+/** الكود اللي بيرجع من تسجيل الدخول صالح 30 ثانية ولمرة واحدة */
+export async function exchangeCode({ appId, appSecret }: MetaAppKeys, code: string) {
+  const query = new URLSearchParams({ client_id: appId, client_secret: appSecret, code });
+  const result = await request<{ access_token: string; expires_in?: number }>(null, `oauth/access_token?${query}`);
+  return { token: result.access_token, expiresAt: result.expires_in ? new Date(Date.now() + result.expires_in * 1000) : null };
+}
+
+/** حسابات واتساب للأعمال اللي العميل سمح للتطبيق بيها */
+export async function sharedAccounts(app: MetaAppKeys, token: string) {
+  const { data } = await request<{ data: { granular_scopes?: { scope: string; target_ids?: string[] }[] } }>(
+    appToken(app),
+    `debug_token?${new URLSearchParams({ input_token: token })}`,
+  );
+  return data.granular_scopes?.find((item) => item.scope === "whatsapp_business_management")?.target_ids ?? [];
 }
 
 export async function listTemplates(token: string, wabaId: string): Promise<MetaTemplate[]> {
@@ -175,6 +205,7 @@ const PAUSE: Record<number, string> = {
   10: "مفتاح ميتا مالوش صلاحية الإرسال",
   190: "مفتاح ميتا انتهى، اربط الرقم من جديد",
   368: "ميتا موقفة الحساب مؤقتًا بسبب مخالفة",
+  133010: "الرقم لسه مش مفعّل للإرسال، فعّله من إعدادات الشركة",
   131005: "مفتاح ميتا مالوش صلاحية الإرسال",
   131031: "حساب واتساب متوقف من ميتا",
   131042: "فيه مشكلة في طريقة الدفع عند ميتا",

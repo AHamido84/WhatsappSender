@@ -115,6 +115,12 @@ export const channels = pgTable(
     verifyToken: text("verify_token").notNull(),
     webhookOk: boolean("webhook_ok").notNull().default(false),
     lastError: text("last_error"),
+    /** الرقم لسه مش مفعّل على Cloud API، فميتا مش هتقبل منه أي رسالة */
+    needsRegister: boolean("needs_register").notNull().default(false),
+    /** رمز التحقق بخطوتين اللي اتحدد وقت التفعيل */
+    pinEnc: text("pin_enc"),
+    /** null يعني المفتاح دايم أو مش معروف */
+    tokenExpiresAt: at("token_expires_at"),
     lastSyncedAt: at("last_synced_at"),
     createdAt: createdAt(),
   },
@@ -369,4 +375,14 @@ export const leases = pgTable("leases", {
   name: text("name").primaryKey(),
   holder: uuid("holder").notNull(),
   until: at("until").notNull(),
+});
+
+/** تطبيق ميتا بتاع الوكالة، صف واحد بس. منه كل الشركات بتربط أرقامها بتسجيل الدخول بفيسبوك */
+export const metaApp = pgTable("meta_app", {
+  id: integer("id").primaryKey().default(1),
+  appId: text("app_id").notNull(),
+  name: text("name").notNull(),
+  appSecretEnc: text("app_secret_enc").notNull(),
+  configId: text("config_id").notNull(),
+  updatedAt: at("updated_at").notNull().defaultNow(),
 });

@@ -52,5 +52,8 @@ export async function verifyPassword(password: string, stored: string) {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
+/** مفتاح التأكد من رابط الاستقبال العام لتطبيق ميتا، مشتق وثابت */
+export const appWebhookToken = () => createHmac("sha256", encryptionKey()).update("meta-app-webhook").digest("hex");
+
 /** كلمة السر بين قاعدة البيانات ورابط /api/jobs، مشتقة علشان ما نحتاجش إعداد زيادة */
 export const jobsToken = () => createHmac("sha256", encryptionKey()).update("jobs").digest("hex");
